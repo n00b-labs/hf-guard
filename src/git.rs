@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
 
-fn git(args: &[&str], input: Option<String>) -> Result<Vec<u8>> {
+pub fn git(args: &[&str], input: Option<String>) -> Result<Vec<u8>> {
     let fail = |e: std::io::Error| format!("git {}: {e}", args[0]);
     let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     let mut p = Command::new("git").args(args).stdin(stdin).stdout(Stdio::piped()).spawn().map_err(fail)?;
@@ -22,7 +22,7 @@ fn git(args: &[&str], input: Option<String>) -> Result<Vec<u8>> {
     if out.status.success() { Ok(out.stdout) } else { Err(format!("git {}: {}", args[0], out.status)) }
 }
 
-fn text(b: Vec<u8>) -> String {
+pub fn text(b: Vec<u8>) -> String {
     String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
@@ -97,7 +97,7 @@ fn published(url: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn zeros(id: &str) -> bool {
+pub fn zeros(id: &str) -> bool {
     id.bytes().all(|b| b == b'0')
 }
 
@@ -127,7 +127,7 @@ fn range(local: &str, theirs: &str, published: &BTreeSet<String>) -> Result<Vec<
 }
 
 /// A long list of commits does not fit into a command line.
-fn over(args: &[&str], revs: &[String]) -> Result<Vec<u8>> {
+pub fn over(args: &[&str], revs: &[String]) -> Result<Vec<u8>> {
     git(&[args, &["--stdin"]].concat(), Some(revs.join("\n") + "\n"))
 }
 

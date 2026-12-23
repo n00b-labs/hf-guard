@@ -2,6 +2,7 @@
 mod git;
 mod install;
 mod own;
+mod repo;
 mod rules;
 mod scan;
 
@@ -54,16 +55,15 @@ fn check() -> Result<(), String> {
     while from.read_line(&mut line).map_err(|e| e.to_string())? > 0 {
         let q: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         line.clear();
-        let lists = json!([q["allow"], q["deny"], q["mine"]]);
+        let lists = json!([q["allow"], q["deny"]]);
         if own.as_ref().is_none_or(|x| x.0 != lists) {
-            // The tests bring lists of their own, and this repository's own hooks ask with "mine".
+            // The tests bring lists of their own.
             let both = q["allow"].is_array() && q["deny"].is_array();
-            let mut rules = if both {
+            let rules = if both {
                 Rules::new(strings(&q["allow"]), strings(&q["deny"]))
             } else {
                 Rules::load().map_err(|e| e.to_string())?
             };
-            rules.mine = q["mine"] == true;
             own = Some((lists, rules));
         }
         let rules = &own.as_ref().unwrap().1;
@@ -121,6 +121,14 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 files.append(&mut scan::walk(Path::new(p)).map_err(|e| format!("{p}: {e}"))?);
             }
             (scan::scan_files(&Rules::load().map_err(|e| e.to_string())?, &files)?, "publishing this")
+        }
+        ["own-hook", what @ ..] => {
+            let found = repo::hook(what)?;
+            if found.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            eprintln!("Refused:\n  {}", found.join("\n  "));
+            return Ok(ExitCode::FAILURE);
         }
         ["check"] => return check().map(|_| ExitCode::SUCCESS),
         ["install"] => return install::install(false).map(|_| ExitCode::SUCCESS),

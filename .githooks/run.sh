@@ -1,11 +1,10 @@
 #!/bin/sh
-# Runs check.py with the first Python that works. No Python, no commit: nothing passes unchecked.
-dir=$(cd "$(dirname "$0")" && pwd)
-command -v cygpath >/dev/null 2>&1 && dir=$(cygpath -m "$dir")
-for py in py python3 python; do
-	if "$py" -I -c 'import sys; sys.exit(sys.version_info < (3, 7))' >/dev/null 2>&1; then
-		exec "$py" -I "$dir/check.py" "$@"
-	fi
+# hf-guard checks its own repository: the one built here, or the one installed. Without it nothing is committed.
+root=$(cd "$(dirname "$0")/.." && pwd)
+for program in "$HF_GUARD_PROGRAM" "$root/target/release/hf-guard" "$HOME/.hf-guard/hf-guard"; do
+	for file in "$program" "$program.exe"; do
+		[ -f "$file" ] && exec "$file" own-hook "$@"
+	done
 done
-echo "No working Python, so nothing was checked -- refused." >&2
+echo "hf-guard is neither built nor installed, so nothing was checked -- refused. Run: cargo build --release" >&2
 exit 1
