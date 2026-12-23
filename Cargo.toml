@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "Refuses to publish this machine's paths, secrets and git e-mail to the Hugging Face Hub"
 license = "MIT"
-repository = "https://github.com/m-bo-one/hf-guard"
+repository = "https://github.com/n00b-labs/hf-guard"
 exclude = ["tests/", ".githooks/", ".github/", "assets/"]
 
 [dependencies]

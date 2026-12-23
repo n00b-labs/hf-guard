@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const REPORT: &str = "please report it: https://github.com/m-bo-one/hf-guard/issues";
+const REPORT: &str = "please report it: https://github.com/n00b-labs/hf-guard/issues";
 
 #[derive(Default)]
 struct Report {

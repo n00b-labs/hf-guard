@@ -6,7 +6,7 @@
 
 **Stops you from publishing local paths, keys and your git e-mail to the Hugging Face Hub.**
 
-[![tests](https://github.com/m-bo-one/hf-guard/actions/workflows/tests.yml/badge.svg)](https://github.com/m-bo-one/hf-guard/actions/workflows/tests.yml)
+[![tests](https://github.com/n00b-labs/hf-guard/actions/workflows/tests.yml/badge.svg)](https://github.com/n00b-labs/hf-guard/actions/workflows/tests.yml)
 
 </div>
 
@@ -28,7 +28,7 @@ not changed are not read again.
 
 ## Install
 
-Download the program for your system from [Releases](https://github.com/m-bo-one/hf-guard/releases) and run it once:
+Download the program for your system from [Releases](https://github.com/n00b-labs/hf-guard/releases) and run it once:
 
 | System | In the folder of the download |
 |---|---|
@@ -37,7 +37,7 @@ Download the program for your system from [Releases](https://github.com/m-bo-one
 | macOS, Apple chip | `chmod +x hf-guard-1.1.0-macos-arm64 && xattr -c hf-guard-1.1.0-macos-arm64 && ./hf-guard-1.1.0-macos-arm64 install` |
 | macOS, Intel | the same with `hf-guard-1.1.0-macos-x64` |
 
-Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
+Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/n00b-labs/hf-guard`, then
 `hf-guard install`.
 
 Restart your terminals and editor. The program copies itself to `~/.hf-guard`, so the download can be deleted. On Linux

@@ -1024,7 +1024,7 @@ pub fn scan_bytes(rules: &Rules, data: &[u8], name: &str) -> Vec<String> {
     judge_name(name, &mut rep);
     let run = AssertUnwindSafe(|| scan(data, &name.replace('\\', "/"), &mut rep, "", 0));
     if catch_unwind(run).is_err() {
-        let report = "please report it: https://github.com/m-bo-one/hf-guard/issues";
+        let report = "please report it: https://github.com/n00b-labs/hf-guard/issues";
         rep.items.push(format!("{name}: not checked: the check stopped on this file, {report}"));
     }
     rep.items
