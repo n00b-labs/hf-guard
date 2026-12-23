@@ -1,7 +1,7 @@
 //! hf-guard doctor: is everything in place, and does an upload with something private really get refused?
 //!
 //! The tries use an invented path and stay on this machine: uploads go to a closed local port, pushes to a temporary
-//! folder. The answer names no entry of the user's lists, so it can be pasted into a bug report.
+//! folder. The answer names no entry of the user's lists and not the home folder.
 //!
 //! Every problem comes with the next step. With --fix the ones in hf-guard's own things are repaired first.
 use crate::install::{
@@ -33,8 +33,13 @@ struct Report {
 impl Report {
     fn say(&self, mark: &str, text: &str) {
         let home = rules::user_home().to_string_lossy().into_owned();
-        let text =
-            if home.len() > 3 { text.replace(&home, "~").replace(&home.replace('\\', "/"), "~") } else { text.into() };
+        let mut text = text.to_string();
+        if home.len() > 3 {
+            // Windows takes the name in any case and with either slash.
+            let any = regex::escape(&home).replace(r"\\", r"[\\/]");
+            let any = format!(r"{}{any}\b", if cfg!(windows) { "(?i)" } else { "" });
+            text = Regex::new(&any).unwrap().replace_all(&text, "~").into_owned();
+        }
         println!("{mark:<4}{}", text.trim_end().replace('\n', "\n      "));
     }
     fn ok(&self, text: &str) {
@@ -253,6 +258,9 @@ fn git(r: &mut Report, exe: &Path) {
     }
     match try_push() {
         Ok(None) => r.ok(&format!("git push: a private path was refused, a clean push passed ({})", version.trim())),
+        Ok(Some(text)) if text.ends_with("too common") => {
+            r.bad(&text, "open deny.txt and make the shortest entries longer")
+        }
         Ok(Some(text)) => r.bad(
             &text,
             "hf-guard's own settings are right; look for others that change hooks:\n\
@@ -307,6 +315,9 @@ fn try_push() -> Result<Option<String>, String> {
         return Err(last_line(&err).into());
     }
     let (went, _, err) = push(commit("hello")?)?;
+    if err.contains(": denied word: ") {
+        return Ok(Some("a push without anything private was refused: an entry in deny.txt is too common".into()));
+    }
     Ok((!went).then(|| format!("a push without anything private was refused:\n{}", err.trim())))
 }
 
@@ -338,7 +349,7 @@ fn pythons() -> Vec<PathBuf> {
         let names: &[&str] = if cfg!(windows) { &["python", "py"] } else { &["python3", "python"] };
         for name in names {
             let path = folder.join(format!("{name}{end}"));
-            if path.is_file() && !out.contains(&path) {
+            if folder.is_absolute() && path.is_file() && !out.contains(&path) {
                 out.push(path);
             }
         }
@@ -396,9 +407,15 @@ fn python(r: &mut Report, home: &Path) {
         }
         _ => r.ok(&format!("{name} is set")),
     }
+    // Python runs files of the folder it is started in: this one is empty, the user's may hold anything.
+    let empty = tempfile::tempdir().ok();
     let try_one = |path: PathBuf| {
+        let Some(empty) = &empty else {
+            return (path, Err("no temporary folder can be made".into()));
+        };
         let mut c = Command::new(&path);
-        c.args(["-c", TRY_PYTHON])
+        c.current_dir(empty.path())
+            .args(["-c", TRY_PYTHON])
             .env(&name, site)
             .env("PYTHONPATH", site)
             .env("PYTHONIOENCODING", "utf-8")

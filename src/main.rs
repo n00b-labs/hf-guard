@@ -175,7 +175,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os().skip(1).map(|x| x.to_string_lossy().into_owned()).collect();
     let done = catch_unwind(|| run(&args)).unwrap_or_else(|_| Err("an error in hf-guard".into()));
     done.unwrap_or_else(|e| {
-        eprintln!("hf-guard: the check itself failed ({e}) -- refused.");
+        match args.first().map(|x| x.as_str()) {
+            Some(x @ ("install" | "uninstall" | "doctor")) => eprintln!("hf-guard: {x} did not finish: {e}"),
+            _ => eprintln!("hf-guard: the check itself failed ({e}) -- refused."),
+        }
         if args.first().is_some_and(|x| x == "pre-push") {
             stop::stop_push();
         }

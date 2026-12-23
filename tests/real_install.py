@@ -79,7 +79,7 @@ def main():
     check("git push refused", code and "hf-guard: this push" in out, out)
     install("uninstall")
     check("nothing stays", not os.path.exists(lists))
-    check("PATH is as before", user_variable("Path") == path, (user_variable("Path"), path))
+    check("PATH is as before", user_variable("Path") == path.rstrip(";"), (user_variable("Path"), path))
     check("the variable is gone", user_variable() is None, user_variable())
     code, out = new_terminal(*upload)
     check("after: upload is not checked", code and "hf-guard" not in out, out)

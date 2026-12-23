@@ -89,6 +89,30 @@ try:
     time.sleep(2)
     check("only the list with your words stays", os.listdir(HOME) == ["deny.txt"], os.listdir(HOME))
     os.remove(os.path.join(HOME, "deny.txt"))
+    foreign = os.path.join(T, "a project")
+    os.makedirs(os.path.join(foreign, "site"))
+    names = ["allow.txt", "clean", "site/index.html"]
+    for x in names:
+        open(os.path.join(foreign, x), "w").close()
+    there = lambda: all(os.path.exists(os.path.join(foreign, x)) for x in names)
+    ENV["HF_GUARD_HOME"] = foreign
+    run("uninstall")
+    check("uninstall in a folder that is not ours takes nothing", there(), os.listdir(foreign))
+    run("install")
+    run("uninstall")
+    left = sorted(os.listdir(os.path.join(foreign, "site")))
+    check("a file of others in site stays", left == ["index.html"], left)
+    ENV["HF_GUARD_HOME"] = HOME
+    system = os.path.join(os.environ["SystemRoot"], "System32")
+    r = subprocess.run([PROGRAM, "install"], env=dict(ENV, PATH=system), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    check("without git Python is still guarded", r.returncode == 0 and v()[0] == S and b"git is not installed" in r.stdout, (r.stdout, v()))
+    run("install")
+    open(EXE, "w").close()
+    r = push()
+    check("an empty program is no silent pass", r == [0, 0] and "test ! -s" in config(), r)
+    run("install")
+    check("no parts are left", sorted(os.listdir(HOME)) == ["allow.txt", "deny.txt", "hf-guard.exe", "site"], os.listdir(HOME))
+    run("uninstall")
     mine = r"%USERPROFILE%\bin;;C:\some tools\;X:\x"
     path(mine + ";")
     run("install")

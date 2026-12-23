@@ -1,5 +1,5 @@
 //! Turns hf-guard on and off for this user.
-use crate::rules;
+use crate::rules::{self, rx};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -124,16 +124,16 @@ pub fn for_new_programs(_: &str) -> Option<String> {
     None
 }
 
-/// Changes a variable of the user. What cannot be read is not written either.
+/// Changes a variable of the user, or makes one of this kind. What cannot be read is not written either.
 #[cfg(windows)]
-fn change(name: &str, new: impl Fn(&str) -> String) -> Result<()> {
+fn change(name: &str, kind: winreg::enums::RegType, new: impl Fn(&str) -> String) -> Result<()> {
     use winreg::{RegKey, RegValue, enums::*};
     let fail = |e: std::io::Error| format!("the user variable {name}: {e}");
     let key =
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE).map_err(fail)?;
     let (old, kind) = match key.get_raw_value(name) {
         Ok(v) => (key.get_value::<String, _>(name).map_err(fail)?, v.vtype),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), REG_SZ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), kind),
         Err(e) => return Err(fail(e)),
     };
     let value = new(&old);
@@ -149,19 +149,19 @@ fn change(name: &str, new: impl Fn(&str) -> String) -> Result<()> {
 
 #[cfg(windows)]
 fn set_variables(home: &Path, uninstall: bool) -> Result<()> {
-    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+    use winreg::{RegKey, enums::*};
     let site = home.join("site").to_string_lossy().into_owned();
     // A value of the user hides that of the whole machine, so a new one repeats it.
-    let machine = RegKey::predef(HKEY_LOCAL_MACHINE)
+    let (machine, kind) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
-        .and_then(|x| x.get_value::<String, _>(variable()))
-        .unwrap_or_default();
-    change(&variable(), |old| {
+        .and_then(|x| Ok((x.get_value::<String, _>(variable())?, x.get_raw_value(variable())?.vtype)))
+        .unwrap_or((String::new(), REG_SZ));
+    change(&variable(), kind, |old| {
         let value = new_value(if old.is_empty() { &machine } else { old }, &site, uninstall);
         if uninstall && value == machine { String::new() } else { value }
     })?;
     // This one Windows joins to that of the machine by itself.
-    change(&path_variable(), |old| new_path(old, &home.to_string_lossy(), uninstall))?;
+    change(&path_variable(), REG_SZ, |old| new_path(old, &home.to_string_lossy(), uninstall))?;
     // Tells the desktop, so that programs started from now on see the change.
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -195,11 +195,11 @@ fn git(args: &[&str]) -> Result<()> {
     if out.status.success() { Ok(()) } else { Err(format!("git {}: {}", args[0], why.trim())) }
 }
 
-/// Git adds the arguments at the end. With the program gone, pushes everywhere must still work.
+/// Git adds the arguments at the end. With the program gone or empty, pushes everywhere must still work.
 pub fn hook_command(exe: &Path) -> String {
     let exe = exe.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
     format!(
-        "test ! -f '{exe}' && echo 'hf-guard: its program is gone, nothing is checked. To remove the hook: \
+        "test ! -s '{exe}' && echo 'hf-guard: its program is gone, nothing is checked. To remove the hook: \
          git config --global --remove-section hook.hf-guard' >&2 || '{exe}' pre-push"
     )
 }
@@ -238,10 +238,19 @@ fn put_files(home: &Path) -> Result<()> {
         let olds: Vec<PathBuf> = (1..100).map(|k| home.join(format!("hf-guard.old{k}"))).collect();
         olds.iter().for_each(|x| drop(std::fs::remove_file(x)));
         let old = olds.into_iter().find(|x| !x.exists()).ok_or("too many old copies are still running")?;
-        if exe.exists() {
-            std::fs::rename(&exe, &old).map_err(fail)?;
+        // The whole copy first, then two quick moves: a full disk or a crash leaves no half program.
+        let new = home.join(format!("hf-guard.new{}", std::process::id()));
+        let had = exe.exists();
+        let moved = std::fs::copy(&me, &new).and_then(|_| {
+            if had {
+                std::fs::rename(&exe, &old)?;
+            }
+            std::fs::rename(&new, &exe).inspect_err(|_| drop(std::fs::rename(&old, &exe)))
+        });
+        if let Err(e) = moved {
+            let _ = std::fs::remove_file(&new);
+            return Err(fail(e));
         }
-        std::fs::copy(&me, &exe).map_err(fail)?;
         let _ = std::fs::remove_file(&old);
     }
     rules::create_lists().map_err(fail)
@@ -262,10 +271,28 @@ pub fn repair(home: &Path) -> Vec<String> {
 
 /// All that is ours goes. A list stays only if the user wrote something into it.
 fn remove_files(home: &Path) {
-    let exe = home.join(EXE);
-    let _ = std::fs::remove_dir_all(home.join("site"));
+    let (exe, site) = (home.join(EXE), home.join("site"));
+    if !exe.exists() && !site.join(FILES[1].0).exists() {
+        return; // hf-guard is not in this folder
+    }
+    // Only our own files: others may have put theirs beside them.
+    for (name, _) in FILES {
+        let _ = std::fs::remove_file(site.join(name));
+        let start = name.replace(".py", ".");
+        for x in std::fs::read_dir(site.join("__pycache__")).into_iter().flatten().flatten() {
+            if x.file_name().to_string_lossy().starts_with(&start) {
+                let _ = std::fs::remove_file(x.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(site.join("__pycache__")); // a folder goes only if it is empty
+    let _ = std::fs::remove_dir(&site);
     let _ = std::fs::remove_file(home.join("clean"));
-    (1..100).for_each(|k| drop(std::fs::remove_file(home.join(format!("hf-guard.old{k}")))));
+    for x in std::fs::read_dir(home).into_iter().flatten().flatten() {
+        if rx!(Regex, r"^hf-guard\.(?:old|new)\d+$").is_match(&x.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(x.path());
+        }
+    }
     let kept: Vec<&str> = rules::LISTS
         .iter()
         .filter(|(name, _)| {
@@ -293,22 +320,30 @@ fn remove_files(home: &Path) {
 /// The program and its two Python files move into ~/.hf-guard, so the download can be deleted.
 pub fn install(uninstall: bool) -> Result<()> {
     let home = std::path::absolute(rules::home()).map_err(|e| e.to_string())?;
-    let exe = home.join(EXE);
+    let git = Command::new("git").arg("--version").output().ok();
+    let git = git.map(|x| String::from_utf8_lossy(&x.stdout).trim().to_string());
     if !uninstall {
         put_files(&home)?;
     }
-    set_git_hook(&exe, uninstall)?;
+    if git.is_some() {
+        set_git_hook(&home.join(EXE), uninstall)?;
+    }
     set_variables(&home, uninstall)?;
     if uninstall {
         println!("hf-guard is off. Restart your terminals and editor.");
+        if git.is_none() {
+            println!("git was not found. If it is somewhere, run: git config --global --remove-section hook.hf-guard");
+        }
         remove_files(&home);
         return Ok(());
     }
     println!("hf-guard {} is on. Restart your terminals and editor.\n", env!("CARGO_PKG_VERSION"));
-    let out = Command::new("git").arg("--version").output().map_err(|e| format!("git: {e}"))?;
-    let version = String::from_utf8_lossy(&out.stdout).into_owned();
-    if git_is_old(&version) {
-        println!("{} does not check `git push`: {UPDATE_GIT}\n", version.trim());
+    match git {
+        None => println!(
+            "git is not installed: only uploads from Python are checked. After you add git: hf-guard install\n"
+        ),
+        Some(x) if git_is_old(&x) => println!("{x} does not check `git push`: {UPDATE_GIT}\n"),
+        _ => {}
     }
     println!("Something does not work?  hf-guard doctor");
     println!("To remove it:             hf-guard uninstall");
