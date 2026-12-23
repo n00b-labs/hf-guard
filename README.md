@@ -32,10 +32,10 @@ Download the program for your system from [Releases](https://github.com/m-bo-one
 
 | System | In the folder of the download |
 |---|---|
-| Windows | `.\hf-guard-windows-x64.exe install` |
-| Linux | `chmod +x hf-guard-linux-x64 && ./hf-guard-linux-x64 install` |
-| macOS, Apple chip | `chmod +x hf-guard-macos-arm64 && xattr -c hf-guard-macos-arm64 && ./hf-guard-macos-arm64 install` |
-| macOS, Intel | the same with `hf-guard-macos-x64` |
+| Windows | `.\hf-guard-1.0.0-windows-x64.exe install` |
+| Linux | `chmod +x hf-guard-1.0.0-linux-x64 && ./hf-guard-1.0.0-linux-x64 install` |
+| macOS, Apple chip | `chmod +x hf-guard-1.0.0-macos-arm64 && xattr -c hf-guard-1.0.0-macos-arm64 && ./hf-guard-1.0.0-macos-arm64 install` |
+| macOS, Intel | the same with `hf-guard-1.0.0-macos-x64` |
 
 Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
 `hf-guard install`.

@@ -10,11 +10,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: hf-guard-windows-x64.exe }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64.exe }
           # musl: runs on every Linux, however old its libraries.
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: hf-guard-linux-x64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: hf-guard-macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: hf-guard-macos-x64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -33,11 +33,13 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }}
           program=target/${{ matrix.target }}/release/hf-guard${{ matrix.os == 'windows-latest' && '.exe' || '' }}
           if grep -qaF -e "$home" -e "$back" "$program"; then echo "a path is left in it"; exit 1; fi
-          cp "$program" ${{ matrix.name }}
-      - run: test "v$(./${{ matrix.name }} --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+          file=hf-guard-${GITHUB_REF_NAME#v}-${{ matrix.name }}
+          grep -qF "$file" README.md || { echo "README.md names another version"; exit 1; }
+          cp "$program" "$file"; echo "FILE=$file" >> "$GITHUB_ENV"
+      - run: test "v$(./$FILE --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
         if: matrix.target != 'x86_64-apple-darwin'
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.name }}", path: "${{ matrix.name }}", if-no-files-found: error }
+        with: { name: "${{ matrix.name }}", path: "${{ env.FILE }}", if-no-files-found: error }
   release:
     needs: build
     runs-on: ubuntu-latest
