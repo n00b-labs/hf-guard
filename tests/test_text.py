@@ -45,10 +45,13 @@ for n, s in [
     t("key: " + n, "c.txt", s.encode(), True)
 for n in (".netrc", "kaggle.json", ".git-credentials", ".pypirc"):
     t("file " + n, n, b"x", True)
-H = os.environ.get("COMPUTERNAME", "")
-t("own computer name in tfevents", "runs/events.out.tfevents.1.%s.1.0" % H, b"x", True)
+import platform
+
+H = os.environ.get("COMPUTERNAME") or platform.node()
+if len(H) >= 6 and any(c in ".-" or c.isdigit() for c in H):  # a plain word would match everywhere
+    t("own computer name in tfevents", "runs/events.out.tfevents.1.%s.1.0" % H, b"x", True)
 # must pass
-for u in ("ubuntu", "runner", "jovyan", "root", "sagemaker-user"):
+for u in {"ubuntu", "runner", "jovyan", "root", "sagemaker-user"} - {os.path.basename(os.path.expanduser("~"))}:
     t("/home/" + u, "a.txt", ("/home/%s/x" % u).encode(), False)
 t("PEM header in prose", "a.md", b"starts with -----BEGIN PRIVATE KEY----- and so on", False)
 t("url placeholder", "a.md", b"postgres://user:password@localhost/db http://u:<pw>@h/ https://x.io:8080/a@b", False)

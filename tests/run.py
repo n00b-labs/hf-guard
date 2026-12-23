@@ -51,7 +51,7 @@ def main():
     ]
     jobs.append(("test_doctor.py", uv("test_doctor.py", packages=("huggingface_hub==" + HUBS[-1],)), env))
     jobs += [
-        ("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v,)), guarded)
+        ("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v, "click")), guarded)
         for v in HUBS
         for n in ("test_uploads.py", "test_cli.py")
     ]

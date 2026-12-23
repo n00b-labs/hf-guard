@@ -43,7 +43,7 @@ open(T + "/config", "w").close()
 
 
 def git(*args, cwd=WORK, fails=False, **more):
-    r = subprocess.run(["git", *args], cwd=cwd, env=dict(env, **more), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    r = subprocess.run(["git", *args], cwd=cwd, env=dict(env, **more), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=60)
     if r.returncode and not fails:
         raise SystemExit("git %s: %s" % (args, r.stdout.decode("utf-8", "replace")))
     return r.returncode, r.stdout.decode("utf-8", "replace")
@@ -74,10 +74,15 @@ for key, value in (("user.name", "t"), ("user.email", "t@users.noreply.huggingfa
     git("config", "--global", key, value, cwd=T)
 git("init", "-q", "--bare", "hub.git", cwd=T)
 git("init", "-q", "work", cwd=T)
-git("lfs", "install", "--local")
+for key, value in (("clean", "git-lfs clean -- %f"), ("smudge", "git-lfs smudge -- %f"), ("process", "git-lfs filter-process"), ("required", "true")):
+    git("config", "filter.lfs." + key, value)
+with open(WORK + "/.git/hooks/pre-push", "w", newline="\n") as f:  # what `git lfs install` writes
+    f.write('#!/bin/sh\ngit lfs pre-push "$@"\n')
+os.chmod(WORK + "/.git/hooks/pre-push", 0o755)
 git("config", "lfs.url", "http://127.0.0.1:%d/lfs" % server.server_port)
 git("config", "lfs.locksverify", "false")
-git("lfs", "track", "*.bin")
+with open(WORK + "/.gitattributes", "w") as f:
+    f.write("*.bin filter=lfs diff=lfs merge=lfs -text\n")
 commit("model.bin", b"clean weights\n")
 push("a clean push goes", False)
 check("with its LFS file", sent == [b"clean weights\n"], sent)

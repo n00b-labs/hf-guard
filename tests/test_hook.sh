@@ -13,7 +13,7 @@ export GIT_CONFIG_NOSYSTEM=1 PYTHONDONTWRITEBYTECODE=1 GIT_ALLOW_PROTOCOL=file
 # ---- files and LFS
 cd "$T"; export GIT_CONFIG_GLOBAL="$T/gc3"; git lfs install --skip-repo >/dev/null; git init -q gw2; cd gw2
 hook(){ printf 'refs/heads/m %s refs/heads/m 0000000000000000000000000000000000000000\n' "$(git rev-parse HEAD)" | "$N/$E" pre-push origin "$1" >o 2>&1; e=$?; [ $e = $2 ] && echo "ok   git $3" || fail "git $3 $e"; }
-git config user.email t@users.noreply.huggingface.co; U=https://huggingface.co/a/b; echo hi >a; git add a; git commit -qm "feat: a"; hook $U 0 clean
+git config user.name t; git config user.email t@users.noreply.huggingface.co; U=https://huggingface.co/a/b; echo hi >a; git add a; git commit -qm "feat: a"; hook $U 0 clean
 echo '*.bin filter=lfs -text' >.gitattributes; printf 'x\0C:\\Users\\someone1\\runs\0' >m.bin; git add .gitattributes m.bin; git commit -qm b; hook $U 1 lfs; hook git@hf.co:a/b 1 ssh; hook https://github.com/a/b 0 github
 
 # ---- e-mails
