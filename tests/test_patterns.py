@@ -56,6 +56,8 @@ t("x.bin", b"\0" * 50 + W.encode() + b"\0" * 9000, True)
 big = b"a line of text\n" * (1 << 21)
 n = big[: g.CHUNK - 6] + b"\n" + W.encode() + b"\n" + big
 t("big.txt", n, True, "show")
+for start in (b"\xff\xfe", b"\xfe\xff"):  # looks like UTF-16 text, is not
+    t("weights.bin", start + b"\x01\x02\x00" * 3001 + W.encode() + b"\0", True, "utf16 mark by chance")
 # must pass
 for n, s in [
     ("README.md", "$f:\\mathbb{R}\\to\\mathbb{R}$ and x:\\alpha\\beta"),

@@ -772,7 +772,9 @@ def _scan(f, name, rep, where="", depth=0):
         _wandb(f, rep, where)
         f.seek(0)
     if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return _stream(f, rep, where, "utf-16")
+        _stream(f, rep, where, "utf-16")
+        f.seek(0)
+        return _stream(f, rep, where)  # weights may begin with these two bytes by chance
     if b"\x00" in head:
         return _stream(f, rep, where)
     if head[:1] in (b"(", b"c", b"]", b"}", b")", b"V", b"I"):
