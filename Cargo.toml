@@ -27,6 +27,7 @@ unicode-normalization = "0.1.26"
 zip = { version = "9.10.1", default-features = false, features = ["deflate", "bzip2", "lzma"] }
 
 [target."cfg(windows)".dependencies]
+self-replace = "1.5.1"
 windows-sys = { version = "0.101.0", features = ["Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 winreg = "0.56.0"
 

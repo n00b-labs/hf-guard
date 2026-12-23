@@ -28,6 +28,16 @@ def v():
         return None, None
 
 
+def path(value=None):
+    """The stand-in for PATH of the user."""
+    if value is not None:
+        winreg.SetValueEx(K, NAME + "_PATH", 0, winreg.REG_EXPAND_SZ, value)
+    try:
+        return winreg.QueryValueEx(K, NAME + "_PATH")
+    except FileNotFoundError:
+        return None
+
+
 def config():
     return subprocess.run(["git", "config", "--global", "--get-regexp", "hook"], env=ENV, stdout=subprocess.PIPE).stdout.decode()
 
@@ -60,6 +70,36 @@ def push():
 
 
 try:
+    run("install")
+    check("PATH is made", path() == (HOME, winreg.REG_SZ), path())
+    run("uninstall")
+    check("and goes, and nothing stays", path() is None and v()[0] is None and not os.path.exists(HOME), path())
+    run("install")
+    run("uninstall", EXE)
+    for _ in range(50):  # the program goes as it ends
+        time.sleep(0.1)
+        if not os.path.exists(HOME):
+            break
+    left = os.listdir(os.path.dirname(HOME))
+    check("it removes itself while it runs, and nothing stays", left == [], left)
+    run("install")
+    with open(os.path.join(HOME, "deny.txt"), "a") as f:
+        f.write("mine\n")
+    run("uninstall", EXE)
+    time.sleep(2)
+    check("only the list with your words stays", os.listdir(HOME) == ["deny.txt"], os.listdir(HOME))
+    os.remove(os.path.join(HOME, "deny.txt"))
+    mine = r"%USERPROFILE%\bin;;C:\some tools\;X:\x"
+    path(mine + ";")
+    run("install")
+    run("install")
+    check("PATH: added once at the end, all else as it was", path() == (mine + ";" + HOME, winreg.REG_EXPAND_SZ), path())
+    run("uninstall")
+    check("PATH as before", path() == (mine, winreg.REG_EXPAND_SZ), path())
+    winreg.SetValueEx(K, NAME + "_PATH", 0, winreg.REG_DWORD, 7)
+    code = run("install", fails=True)
+    check("a PATH that is no text is not overwritten", code != 0 and path() == (7, winreg.REG_DWORD), path())
+    path("X:\\x")
     run("install")
     check("variable, program, lists", v()[0] == S and sorted(os.listdir(HOME)) == ["allow.txt", "deny.txt", "hf-guard.exe", "site"], (v(), os.listdir(HOME)))
     check("the hook runs, in a folder with spaces and a quote", push() == [0, 1], push())
@@ -103,11 +143,21 @@ try:
     for place in ("plain", "with a space, it's"):
         ENV["HF_GUARD_HOME"] = os.path.join(T, place, ".hf-guard")
         out = subprocess.run([PROGRAM, "install"], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+        ENV["PATH"], old_path = ENV["HF_GUARD_HOME"] + ";" + ENV["PATH"], ENV["PATH"]
         line = [x for x in out.splitlines() if x.startswith("To remove it:")][0].split(":", 1)[1].strip()
         check("install says how to go on, " + place, "Restart your terminals" in out and " doctor" in out, out)
-        codes = pasted(line)
-        check("its command works in three shells, " + place, codes == [0, 0, 0] and config() == "" and place not in v()[0], (line, codes, config(), v()))
+        codes = pasted("hf-guard --version") + pasted(line)[:1]
+        check("its command works in three shells, " + place, codes == [0, 0, 0, 0] and config() == "" and place not in v()[0], (line, codes, config(), v()))
+        ENV["PATH"] = old_path
+        run("install")
+        here = os.path.join(ENV["HF_GUARD_HOME"], "hf-guard.exe")
+        out = subprocess.run([here, "doctor"], env=dict(ENV, PROMPT="$P$G"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
+        line = out.strip().splitlines()[-1].split("check again: ")[-1]
+        codes = pasted(line.replace(" doctor", " --version"))
+        check("doctor's command works before PATH is there, " + place, "hf-guard.exe" in line and codes == [0, 0, 0], (line, codes, out))
 finally:
     if v()[0] is not None:
         winreg.DeleteValue(K, NAME)
+    if path() is not None:
+        winreg.DeleteValue(K, NAME + "_PATH")
 finish()

@@ -37,16 +37,16 @@ def config(*args):
     subprocess.run(["git", "config", "--global"] + list(args), env=ENV, check=True)
 
 
-def variable(value=None):
+def variable(value=None, name=NAME):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
         if value is not None:
-            winreg.SetValueEx(k, NAME, 0, winreg.REG_SZ, value)
-        return winreg.QueryValueEx(k, NAME)[0]
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+        return winreg.QueryValueEx(k, name)[0]
 
 
 def state():
     """All that doctor could change."""
-    out = {"variable": variable(), "config": open(CONFIG, "rb").read()}
+    out = {"variable": variable(), "path": variable(name=NAME + "_PATH"), "config": open(CONFIG, "rb").read()}
     for folder, _, names in os.walk(HOME):
         out.update((os.path.join(folder, n), open(os.path.join(folder, n), "rb").read()) for n in names if n != "clean")
     return out
@@ -105,6 +105,10 @@ try:
     broken("the hook does something else", "hook was changed", lambda: config("hook.hf-guard.command", "echo '%s'" % EXE.replace("\\", "/").replace("'", "'\\''")))
     broken("the hook is switched off", "switched off", lambda: config("hook.hf-guard.enabled", "false"))
     broken("the hook is there twice", "not in git's global config", lambda: [config("--add", "hook.hf-guard." + k, "x") for k in ("command", "event")])
+    broken("PATH lost our folder", "PATH does not have", lambda: variable("X:\\x", NAME + "_PATH"))
+    check("entries of others stay in PATH", variable(name=NAME + "_PATH") == "X:\\x;" + HOME)
+    code, out = run("doctor", **dict(NEW, HF_GUARD_SKIP="1", PATH=HOME + ";" + ENV["PATH"]))
+    check("another copy is on PATH: the full path is printed", "check again: hf-guard doctor" not in out, out)
     other, hides = os.path.join(T, "other"), os.path.join(T, "hides")
     os.mkdir(other), os.mkdir(hides)
     write(os.path.join(hides, "sitecustomize.py"), "")
@@ -160,8 +164,9 @@ try:
     check("without git and Python", code == 0 and "git is not installed" in out and "no Python was found" in out, out)
 finally:
     K = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE)
-    try:
-        winreg.DeleteValue(K, NAME)
-    except FileNotFoundError:
-        pass
+    for name in (NAME, NAME + "_PATH"):
+        try:
+            winreg.DeleteValue(K, name)
+        except FileNotFoundError:
+            pass
 finish()

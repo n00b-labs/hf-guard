@@ -43,22 +43,20 @@ Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https:
 Restart your terminals and editor. The program copies itself to `~/.hf-guard`, so the download can be deleted. On Linux
 and macOS `install` prints one line to add to your shell profile.
 
-Something does not work? `~/.hf-guard/hf-guard doctor` tries it for real and says what is wrong and what to do.
-`~/.hf-guard/hf-guard doctor --fix` also repairs what it can: the program, the git hook and, on Windows, `PYTHONPATH`.
-These commands are for PowerShell, Git Bash, Linux and macOS; in cmd write `"%USERPROFILE%\.hf-guard\hf-guard"` instead
-of `~/.hf-guard/hf-guard`.
+Something does not work? `hf-guard doctor` tries it for real and says what is wrong and what to do.
+`hf-guard doctor --fix` also repairs what it can: the program, the git hook and, on Windows, `PATH` and `PYTHONPATH`.
 
 Needs Git 2.54+; uploads from Python need Python 3.8+. Tested on Windows and Linux; on macOS it is only built.
 
 ## Uninstall
 
 ```
-~/.hf-guard/hf-guard uninstall
+hf-guard uninstall
 ```
 
-This removes the git hook, the files for Python and the entry in `PYTHONPATH`; on Linux and macOS delete the line from
-your shell profile yourself. Your `allow.txt` and `deny.txt` stay in `~/.hf-guard`, on Windows also the program, because
-it is running. Restart your terminals and editor; then you can delete that folder.
+This removes the program, the git hook, the files for Python and the entries in `PATH` and `PYTHONPATH`; on Linux and
+macOS delete the line from your shell profile yourself. Only an `allow.txt` or `deny.txt` in which you wrote something
+stays in `~/.hf-guard`; delete that folder if you do not need it. Restart your terminals and editor.
 
 ## Use
 
@@ -71,8 +69,8 @@ hf-guard: this upload would publish private data of this machine. Nothing from t
 
 | To | Do |
 |---|---|
-| check a folder yourself | `~/.hf-guard/hf-guard scan <folder>` |
-| see whether it is set up right and works | `~/.hf-guard/hf-guard doctor` |
+| check a folder yourself | `hf-guard scan <folder>` |
+| see whether it is set up right and works | `hf-guard doctor` |
 | allow a false alarm | add to `~/.hf-guard/allow.txt` the path it shows or a folder above it, the mark of a key (`key:...`), or the name of a file it could not check |
 | block your own words, such as your name | add them to `~/.hf-guard/deny.txt` |
 | skip the check once | set `HF_GUARD_SKIP=1` |

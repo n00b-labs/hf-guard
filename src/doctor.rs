@@ -4,7 +4,9 @@
 //! folder. The answer names no entry of the user's lists, so it can be pasted into a bug report.
 //!
 //! Every problem comes with the next step. With --fix the ones in hf-guard's own things are repaired first.
-use crate::install::{self, EXE, FILES, UPDATE_GIT, call, git_is_old, hook_command, on_path_of_new_programs, variable};
+use crate::install::{
+    self, EXE, FILES, UPDATE_GIT, call, for_new_programs, git_is_old, hook_command, in_path, path_variable, variable,
+};
 use crate::rules::{self, Rules, rx};
 use regex::Regex;
 use std::ffi::OsString;
@@ -65,7 +67,12 @@ impl Report {
 
 /// The program that runs now: the installed one may be missing.
 fn me(what: &str) -> String {
-    call(&std::env::current_exe().unwrap_or_else(|_| rules::home().join(EXE)), what, true)
+    let exe = std::env::current_exe().unwrap_or_else(|_| rules::home().join(EXE));
+    let path = std::env::var("PATH").unwrap_or_default();
+    // The first one on PATH is what the shell would run.
+    let first = std::env::split_paths(&path).map(|x| x.join(EXE)).find(|x| x.is_file());
+    let short = first.is_some_and(|x| x.canonicalize().ok() == exe.canonicalize().ok());
+    if short { format!("hf-guard {what}") } else { call(&exe, what, true) }
 }
 
 /// (it went well, stdout, stderr). A program that hangs is stopped.
@@ -156,7 +163,8 @@ fn check(r: &mut Report, home: &Path) {
     program(r, &exe, &site);
     lists(r, home);
     git(r, &exe);
-    python(r, &site);
+    command(r, home);
+    python(r, home);
     if std::env::var("HF_GUARD_SKIP").is_ok_and(|x| x == "1") {
         let step = if cfg!(windows) {
             "remove it: Remove-Item Env:HF_GUARD_SKIP in PowerShell, set HF_GUARD_SKIP= in cmd, unset HF_GUARD_SKIP in \
@@ -339,7 +347,19 @@ fn pythons() -> Vec<PathBuf> {
     out
 }
 
-fn python(r: &mut Report, site: &Path) {
+/// Is `hf-guard` alone a command?
+fn command(r: &mut Report, home: &Path) {
+    let folder = home.to_string_lossy();
+    match for_new_programs(&path_variable()) {
+        Some(x) if in_path(&x, &folder) => r.ok("PATH has the folder of hf-guard"),
+        Some(_) => r.ours("PATH does not have the folder of hf-guard: the command `hf-guard` is not found"),
+        None if in_path(&std::env::var("PATH").unwrap_or_default(), &folder) => r.ok("PATH has the folder of hf-guard"),
+        None => r.note("PATH does not have the folder of hf-guard: the command `hf-guard` is not found"),
+    }
+}
+
+fn python(r: &mut Report, home: &Path) {
+    let site = &home.join("site");
     let name = variable();
     let flat = |x: &Path| x.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
     // Python runs only the first sitecustomize.py it finds. Ours runs the next one too.
@@ -358,7 +378,7 @@ fn python(r: &mut Report, site: &Path) {
         Some(format!("does not name {}", site.display()))
     };
     let here = wrong(std::env::var_os(&name).unwrap_or_default());
-    match (on_path_of_new_programs().map(|x| wrong(x.into())), here) {
+    match (for_new_programs(&name).map(|x| wrong(x.into())), here) {
         (Some(Some(text)), _) | (None, Some(text)) if cfg!(windows) => {
             r.ours(&format!("the user variable {name} {text}: uploads from Python are not checked"));
         }
@@ -368,7 +388,7 @@ fn python(r: &mut Report, site: &Path) {
         ),
         #[cfg(not(windows))]
         (None, Some(text)) => {
-            let (line, file) = install::profile_line(site);
+            let (line, file) = install::profile_line(home);
             r.bad(
                 &format!("{name} {text}: uploads from Python are not checked"),
                 &format!("add this line at the end of {file}, unless it is there, and open a new terminal:\n{line}"),

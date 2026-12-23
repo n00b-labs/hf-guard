@@ -57,10 +57,10 @@ pub fn call(exe: &Path, what: &str, hide: bool) -> String {
 
 /// The line for the shell profile, and the usual file for it.
 #[cfg(not(windows))]
-pub fn profile_line(site: &Path) -> (String, &'static str) {
-    let folder = match site.strip_prefix(rules::user_home()) {
+pub fn profile_line(home: &Path) -> (String, &'static str) {
+    let folder = match home.strip_prefix(rules::user_home()) {
         Ok(x) => format!("$HOME/{}", x.display()),
-        Err(_) => site.display().to_string(),
+        Err(_) => home.display().to_string(),
     };
     let shell = std::env::var("SHELL").unwrap_or_default();
     let file = match shell.rsplit('/').next() {
@@ -69,7 +69,7 @@ pub fn profile_line(site: &Path) -> (String, &'static str) {
         Some("bash") => "~/.bashrc",
         _ => "your shell profile",
     };
-    (format!("export {}=\"{folder}${{PYTHONPATH:+:$PYTHONPATH}}\"", variable()), file)
+    (format!("export PATH=\"$PATH:{folder}\" {}=\"{folder}/site${{PYTHONPATH:+:$PYTHONPATH}}\"", variable()), file)
 }
 
 /// This one, or one that was moved or deleted since.
@@ -90,44 +90,78 @@ fn new_value(old: &str, site: &str, uninstall: bool) -> String {
     first.into_iter().chain(kept).collect::<Vec<_>>().join(&sep.to_string())
 }
 
-/// PYTHONPATH as programs started from now on will see it; None where only the shell knows.
+/// PATH of the user, so that `hf-guard` alone is a command.
+pub fn path_variable() -> String {
+    std::env::var("HF_GUARD_TEST_VARIABLE").map_or("Path".into(), |x| x + "_PATH")
+}
+
+/// The folder at the end of PATH, or no longer in it. All else stays as it is.
 #[cfg(windows)]
-pub fn on_path_of_new_programs() -> Option<String> {
+fn new_path(old: &str, home: &str, uninstall: bool) -> String {
+    let there = in_path(old, home);
+    match uninstall {
+        true if there => old.split(';').filter(|x| !in_path(x, home)).collect::<Vec<_>>().join(";"),
+        false if !there && old.is_empty() => home.into(),
+        false if !there => format!("{};{home}", old.trim_end_matches(';')),
+        _ => old.into(),
+    }
+}
+
+pub fn in_path(value: &str, home: &str) -> bool {
+    let flat = |x: &str| x.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    std::env::split_paths(value).any(|x| flat(&x.to_string_lossy()) == flat(home))
+}
+
+/// A variable of the user as programs started from now on will see it; None where only the shell knows.
+#[cfg(windows)]
+pub fn for_new_programs(name: &str) -> Option<String> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").ok()?;
-    Some(key.get_value(variable()).unwrap_or_default())
+    Some(key.get_value(name).unwrap_or_default())
 }
 #[cfg(not(windows))]
-pub fn on_path_of_new_programs() -> Option<String> {
+pub fn for_new_programs(_: &str) -> Option<String> {
     None
 }
 
+/// Changes a variable of the user. What cannot be read is not written either.
 #[cfg(windows)]
-fn set_variable(site: &str, uninstall: bool) -> Result<()> {
+fn change(name: &str, new: impl Fn(&str) -> String) -> Result<()> {
     use winreg::{RegKey, RegValue, enums::*};
-    let fail = |e: std::io::Error| format!("the user variable {}: {e}", variable());
+    let fail = |e: std::io::Error| format!("the user variable {name}: {e}");
     let key =
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE).map_err(fail)?;
-    let (old, kind) = match key.get_raw_value(variable()) {
-        Ok(v) => (key.get_value::<String, _>(variable()).map_err(fail)?, v.vtype),
+    let (old, kind) = match key.get_raw_value(name) {
+        Ok(v) => (key.get_value::<String, _>(name).map_err(fail)?, v.vtype),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), REG_SZ),
         Err(e) => return Err(fail(e)),
     };
+    let value = new(&old);
+    if value == old {
+        return Ok(());
+    }
+    if value.is_empty() {
+        return key.delete_value(name).map_err(fail);
+    }
+    let bytes: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    key.set_raw_value(name, &RegValue { bytes: bytes.into(), vtype: kind }).map_err(fail)
+}
+
+#[cfg(windows)]
+fn set_variables(home: &Path, uninstall: bool) -> Result<()> {
+    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+    let site = home.join("site").to_string_lossy().into_owned();
     // A value of the user hides that of the whole machine, so a new one repeats it.
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
         .and_then(|x| x.get_value::<String, _>(variable()))
         .unwrap_or_default();
-    let mut value = new_value(if old.is_empty() { &machine } else { &old }, site, uninstall);
-    if uninstall && value == machine {
-        value.clear();
-    }
-    if !value.is_empty() {
-        let bytes: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
-        key.set_raw_value(variable(), &RegValue { bytes: bytes.into(), vtype: kind }).map_err(fail)?;
-    } else if !old.is_empty() {
-        key.delete_value(variable()).map_err(fail)?;
-    }
+    change(&variable(), |old| {
+        let value = new_value(if old.is_empty() { &machine } else { old }, &site, uninstall);
+        if uninstall && value == machine { String::new() } else { value }
+    })?;
+    // This one Windows joins to that of the machine by itself.
+    change(&path_variable(), |old| new_path(old, &home.to_string_lossy(), uninstall))?;
     // Tells the desktop, so that programs started from now on see the change.
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -148,8 +182,8 @@ fn set_variable(site: &str, uninstall: bool) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn set_variable(site: &str, uninstall: bool) -> Result<()> {
-    let (line, file) = profile_line(Path::new(site));
+fn set_variables(home: &Path, uninstall: bool) -> Result<()> {
+    let (line, file) = profile_line(home);
     let _ = new_value;
     println!("{} {file}:\n  {line}\n", if uninstall { "Remove this line from" } else { "Add this line to" });
     Ok(())
@@ -219,32 +253,55 @@ pub fn repair(home: &Path) -> Vec<String> {
     if Command::new("git").arg("--version").output().is_ok() {
         done.push(set_git_hook(&home.join(EXE), false));
     }
-    // Elsewhere the variable is a line in the shell profile, and that file is the user's.
+    // Elsewhere the variables are a line in the shell profile, and that file is the user's.
     if cfg!(windows) {
-        done.push(set_variable(&home.join("site").to_string_lossy(), false));
+        done.push(set_variables(home, false));
     }
     done.into_iter().filter_map(|x| x.err()).collect()
+}
+
+/// All that is ours goes. A list stays only if the user wrote something into it.
+fn remove_files(home: &Path) {
+    let exe = home.join(EXE);
+    let _ = std::fs::remove_dir_all(home.join("site"));
+    let _ = std::fs::remove_file(home.join("clean"));
+    (1..100).for_each(|k| drop(std::fs::remove_file(home.join(format!("hf-guard.old{k}")))));
+    let kept: Vec<&str> = rules::LISTS
+        .iter()
+        .filter(|(name, _)| {
+            let path = home.join(name);
+            let empty = |x: String| x.lines().all(|x| x.trim().is_empty() || x.trim().starts_with('#'));
+            !(std::fs::read_to_string(&path).is_ok_and(empty) && std::fs::remove_file(&path).is_ok()) && path.exists()
+        })
+        .map(|x| x.0)
+        .collect();
+    // Windows does not delete a program that runs: this one goes away as it ends.
+    #[cfg(windows)]
+    if std::env::current_exe().ok().and_then(|x| x.canonicalize().ok()) == exe.canonicalize().ok() && exe.exists() {
+        let _ = self_replace::self_delete_outside_path(home);
+    }
+    if std::fs::remove_file(&exe).is_err() && exe.exists() {
+        println!("Delete {} yourself: something still uses it.", exe.display());
+    }
+    if !kept.is_empty() {
+        println!("You wrote something into {}, so it stays in {}", kept.join(" and "), home.display());
+        println!("Delete that folder if you do not need it.");
+    }
+    let _ = std::fs::remove_dir(home); // only if it is empty
 }
 
 /// The program and its two Python files move into ~/.hf-guard, so the download can be deleted.
 pub fn install(uninstall: bool) -> Result<()> {
     let home = std::path::absolute(rules::home()).map_err(|e| e.to_string())?;
-    let (exe, site): (PathBuf, PathBuf) = (home.join(EXE), home.join("site"));
+    let exe = home.join(EXE);
     if !uninstall {
         put_files(&home)?;
     }
     set_git_hook(&exe, uninstall)?;
-    set_variable(&site.to_string_lossy(), uninstall)?;
+    set_variables(&home, uninstall)?;
     if uninstall {
-        let _ = std::fs::remove_dir_all(&site);
-        let _ = std::fs::remove_file(home.join("clean"));
-        (1..100).for_each(|k| drop(std::fs::remove_file(home.join(format!("hf-guard.old{k}")))));
-        let running = std::fs::remove_file(&exe).is_err() && exe.exists();
         println!("hf-guard is off. Restart your terminals and editor.");
-        if home.is_dir() {
-            let left = if running { "Your lists and this program, which is running now," } else { "Your lists" };
-            println!("{left} stay in {}\nDelete that folder if you do not need them.", home.display());
-        }
+        remove_files(&home);
         return Ok(());
     }
     println!("hf-guard {} is on. Restart your terminals and editor.\n", env!("CARGO_PKG_VERSION"));
@@ -253,8 +310,8 @@ pub fn install(uninstall: bool) -> Result<()> {
     if git_is_old(&version) {
         println!("{} does not check `git push`: {UPDATE_GIT}\n", version.trim());
     }
-    println!("Something does not work?  {}", call(&exe, "doctor", false));
-    println!("To remove it:             {}", call(&exe, "uninstall", false));
+    println!("Something does not work?  hf-guard doctor");
+    println!("To remove it:             hf-guard uninstall");
     println!("Your lists:               {}", home.display());
     Ok(())
 }

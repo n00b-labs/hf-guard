@@ -17,10 +17,10 @@ def check(label, ok, detail=""):
         failed.append(label)
 
 
-def user_variable():
+def user_variable(name="PYTHONPATH"):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
         try:
-            return winreg.QueryValueEx(key, "PYTHONPATH")[0]
+            return winreg.QueryValueEx(key, name)[0]
         except FileNotFoundError:
             return None
 
@@ -67,8 +67,10 @@ def main():
 
     code, out = new_terminal(*upload)
     check("before: the guard is absent", code and "hf-guard" not in out, out)
+    path = user_variable("Path")
     install()
     lists = os.path.join(os.path.expanduser("~"), ".hf-guard")
+    check("PATH has the program", (user_variable("Path") or "").split(";")[-1] == lists, user_variable("Path"))
     check("the variable is set", user_variable() == os.path.join(lists, "site"), user_variable())
     check("the lists are created", {"allow.txt", "deny.txt"} <= set(os.listdir(lists)))
     code, out = new_terminal(*upload)
@@ -76,7 +78,8 @@ def main():
     code, out = new_terminal(*push)
     check("git push refused", code and "hf-guard: this push" in out, out)
     install("uninstall")
-    check("only the lists stay", sorted(os.listdir(lists)) == ["allow.txt", "deny.txt"], os.listdir(lists))
+    check("nothing stays", not os.path.exists(lists))
+    check("PATH is as before", user_variable("Path") == path, (user_variable("Path"), path))
     check("the variable is gone", user_variable() is None, user_variable())
     code, out = new_terminal(*upload)
     check("after: upload is not checked", code and "hf-guard" not in out, out)

@@ -49,7 +49,6 @@ def main():
         ("fuzz.py", uv("fuzz.py", "1", "15", packages=arrays), env),
         ("fuzz_media.py", uv("fuzz_media.py", "1", "15"), env),
     ]
-    jobs.append(("test_doctor.py", uv("test_doctor.py", packages=("huggingface_hub==" + HUBS[-1],)), env))
     jobs += [
         ("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v, "click")), guarded)
         for v in HUBS
@@ -58,6 +57,8 @@ def main():
     git = shutil.which("git")
     sh = shutil.which("sh") or os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "sh.exe")
     jobs.append(("test_hook.sh", [sh, os.path.join(HERE, "test_hook.sh").replace("\\", "/")], env))
+
+    jobs.insert(0, ("test_doctor.py", uv("test_doctor.py", packages=("huggingface_hub==" + HUBS[-1],)), env))  # the longest
 
     def run(job):
         name, command, environment = job
