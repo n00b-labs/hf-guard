@@ -43,7 +43,7 @@ Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https:
 Restart your terminals and editor, then ask `~/.hf-guard/hf-guard doctor` whether it works. The program copies itself to
 `~/.hf-guard`, so the download can be deleted. On Linux and macOS `install` prints one line to add to your shell profile.
 
-Needs Git 2.54+; uploads from Python need Python 3.8+. Used daily on Windows only.
+Needs Git 2.54+; uploads from Python need Python 3.8+. Tested on Windows and Linux; on macOS it is only built.
 
 To remove it: `~/.hf-guard/hf-guard uninstall`.
 
