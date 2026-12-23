@@ -2,7 +2,7 @@
 # Add an entry only when a refusal was a false alarm: copy the path from its message.
 #
 # A folder, with everything inside it:
-#   C:\Strawberry
+#   C:\SomeProgram
 #   /home/wauplin
 #
 # An e-mail address that may be public in the history of a git push:
