@@ -1,0 +1,4 @@
+__pycache__/
+# Your own words: never publish them.
+allow.txt
+deny.txt
