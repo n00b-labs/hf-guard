@@ -30,18 +30,22 @@ not changed are not read again.
 
 Download the program for your system from [Releases](https://github.com/m-bo-one/hf-guard/releases) and run it once:
 
-```
-hf-guard install
-```
+| System | In the folder of the download |
+|---|---|
+| Windows | `.\hf-guard-windows-x64.exe install` |
+| Linux | `chmod +x hf-guard-linux-x64 && ./hf-guard-linux-x64 install` |
+| macOS, Apple chip | `chmod +x hf-guard-macos-arm64 && xattr -c hf-guard-macos-arm64 && ./hf-guard-macos-arm64 install` |
+| macOS, Intel | the same with `hf-guard-macos-x64` |
 
 Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
 `hf-guard install`.
 
-Restart your terminals and editor. The program copies itself to `~/.hf-guard`, so the download can be deleted. Needs
-Git 2.54+; uploads from Python need Python 3.8+. Tested on Windows only. On Linux and macOS `install` prints one line to
-add to your shell profile.
+Restart your terminals and editor, then ask `~/.hf-guard/hf-guard doctor` whether it works. The program copies itself to
+`~/.hf-guard`, so the download can be deleted. On Linux and macOS `install` prints one line to add to your shell profile.
 
-To remove it: `hf-guard uninstall`.
+Needs Git 2.54+; uploads from Python need Python 3.8+. Used daily on Windows only.
+
+To remove it: `~/.hf-guard/hf-guard uninstall`.
 
 ## Use
 
@@ -55,7 +59,8 @@ hf-guard: this upload would publish private data of this machine. Nothing from t
 | To | Do |
 |---|---|
 | check a folder yourself | `~/.hf-guard/hf-guard scan <folder>` |
-| allow a false alarm | add the path it shows, or a folder above it, to `~/.hf-guard/allow.txt` |
+| see whether it is set up right and works | `~/.hf-guard/hf-guard doctor` |
+| allow a false alarm | add to `~/.hf-guard/allow.txt` the path it shows or a folder above it, the mark of a key (`key:...`), or the name of a file it could not check |
 | block your own words, such as your name | add them to `~/.hf-guard/deny.txt` |
 | skip the check once | set `HF_GUARD_SKIP=1` |
 
@@ -65,7 +70,9 @@ See what to write in them: [allow.txt](examples/allow.txt), [deny.txt](examples/
 ## Limits
 
 Not checked: uploads through the website, WSL, Docker, non-Python uploaders, `python -I`, `-E` or `-S`,
-`git push --no-verify`, compressed parquet data, PDF, text drawn in a picture.
+`git push --no-verify`, `git lfs push`, compressed parquet data, PDF, text drawn in a picture.
+
+An archive nobody can read here (encrypted, damaged, packed in an unknown way) is refused as `not checked`.
 
 ## Development
 
