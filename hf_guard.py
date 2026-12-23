@@ -73,7 +73,7 @@ _CLOUD = (("/kaggle/input/", re.compile(r"/kaggle/input/[\w.\-]+")),
           ("/content/drive/", re.compile(r"/content/drive/(?:My ?Drive|Shareddrives)/[\w.\-]+")))
 # Names that Windows and macOS give a computer. TensorBoard puts them in file names, W&B in its metadata.
 _HOSTS = (("DESKTOP-", re.compile(r"DESKTOP-[A-Z0-9]{7}(?!\w)")), ("LAPTOP-", re.compile(r"LAPTOP-[A-Z0-9]{8}(?!\w)")),
-          ("-MacBook", re.compile(r"[\w-]{2,40}-MacBook(?:-Pro|-Air)?(?:-\d+)?(?![\w-])")))
+          ("-MacBook", re.compile(r"(?<![\w-])[\w-]{2,40}-MacBook(?:-Pro|-Air)?(?:-\d+)?(?![\w-])")))
 # (literal that must be present, pattern). The literal is looked up first: it is far faster than the pattern.
 KEYS = tuple((hints, re.compile(p)) for hints, p in (
     (("hf_",), r"hf_[A-Za-z0-9]{34,40}(?!\w)"),
