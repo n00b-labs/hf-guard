@@ -1,0 +1,12 @@
+# allow.txt: what hf-guard should let through. One entry per line. A line that starts with # is ignored.
+# Add an entry only when a refusal was a false alarm: copy the path from its message.
+#
+# A folder, with everything inside it:
+#   C:\Strawberry
+#   /home/wauplin
+#
+# An e-mail address that may be public in the history of a git push:
+#   me@example.com
+#
+# Every photo with GPS coordinates:
+#   GPS coordinates in the photo

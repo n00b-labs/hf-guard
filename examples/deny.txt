@@ -1,0 +1,20 @@
+# deny.txt: your own words that must never be uploaded. One entry per line. A line that starts with # is ignored.
+# Upper and lower case are the same. Only whole words count: "ann" does not stop "planning".
+# Paths, keys and this computer's name are caught without this file.
+#
+# Your name. One entry covers Petrov, Ivan and ivan_petrov, and the cases of a Russian or Ukrainian name.
+# Another alphabet or another spelling is an entry of its own:
+#   Ivan Petrov
+#   Иван Петров
+#
+# E-mail. One entry covers name+tag@, name [at] example [dot] com and, for Gmail, any dots:
+#   ivan.petrov@example.com
+#
+# Phone, best with the country code. One entry covers spaces, dashes, brackets, 00 for + and the form without the code:
+#   +1 202 555 0100
+#
+# Private projects, clients, servers:
+#   project-falcon
+#   nas.home.example
+#
+# Leave out common words such as "test" or "data": they would stop every upload.

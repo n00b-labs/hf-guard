@@ -51,7 +51,15 @@ try:
     run("--uninstall")
     assert v() == r"X:\mine"
     winreg.DeleteValue(K, i.VARIABLE)
-    print("INSTALL TESTS OK")
+    check("variable and git config", True)
+    lists = [os.path.join(os.environ["HF_GUARD_HOME"], n) for n in ("allow.txt", "deny.txt")]
+    for x in lists:
+        with open(x, "w") as f:
+            f.write("mine")
+    run()
+    run("--uninstall")
+    check("your lists survive", [open(x).read() for x in lists] == ["mine", "mine"])
+    finish()
 finally:
     if v() is not None:
         winreg.DeleteValue(K, i.VARIABLE)

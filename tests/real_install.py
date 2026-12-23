@@ -1,4 +1,5 @@
 """The README's steps on a clean machine: install, be refused, uninstall. Changes this user's settings, so only on CI."""
+
 import os
 import subprocess
 import sys
@@ -43,28 +44,39 @@ def main():
         sys.exit("only on CI: it installs and removes hf-guard for real")
     top = tempfile.mkdtemp()
     os.chdir(top)
-    for command in ("init -q --bare hub.git", "init -q work", "config --global user.name t",
-                    "config --global user.email t@users.noreply.huggingface.co",
-                    "config --global url.%s/hub.git.insteadOf %s" % (top.replace("\\", "/"), URL)):
+    for command in (
+        "init -q --bare hub.git",
+        "init -q work",
+        "config --global user.name t",
+        "config --global user.email t@users.noreply.huggingface.co",
+        "config --global url.%s/hub.git.insteadOf %s" % (top.replace("\\", "/"), URL),
+    ):
         subprocess.run(["git"] + command.split(), check=True)
     os.chdir("work")
     with open("config.json", "w") as f:
         f.write('{"path": "C:/Users/someone1/runs"}')
     subprocess.run(["git", "add", "."], check=True)
     subprocess.run(["git", "commit", "-qm", "a"], check=True)
-    upload = (sys.executable, "-c", "from huggingface_hub import HfApi; "
-              "HfApi().upload_file(path_or_fileobj='config.json', path_in_repo='c', repo_id='a/b')")
+    upload = (
+        sys.executable,
+        "-c",
+        "from huggingface_hub import HfApi; "
+        "HfApi().upload_file(path_or_fileobj='config.json', path_in_repo='c', repo_id='a/b')",
+    )
     push = ("git", "push", URL, "HEAD:refs/heads/main")
 
     code, out = new_terminal(*upload)
     check("before: the guard is absent", code and "hf-guard" not in out, out)
     install()
     check("the variable is set", user_variable() == os.path.join(ROOT, "site"), user_variable())
+    lists = os.path.join(os.path.expanduser("~"), ".hf-guard")
+    check("the lists are created", sorted(os.listdir(lists)) == ["allow.txt", "deny.txt"])
     code, out = new_terminal(*upload)
     check("upload refused", code and "hf-guard: this upload" in out, out)
     code, out = new_terminal(*push)
     check("git push refused", code and "hf-guard: this push" in out, out)
     install("--uninstall")
+    check("the lists stay", len(os.listdir(lists)) == 2)
     check("the variable is gone", user_variable() is None, user_variable())
     code, out = new_terminal(*upload)
     check("after: upload is not checked", code and "hf-guard" not in out, out)

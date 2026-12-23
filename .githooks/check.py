@@ -19,7 +19,7 @@ def git(*args, **kw):
 
 
 def own(data, name):
-    """The tests are full of invented paths and keys, so there only the marks of this very machine count."""
+    """Tests and examples are full of invented paths and keys, so there only the marks of this very machine count."""
     text = data.decode("utf-8", "replace")
     out = []
     if g.OWN_USER and re.search(r"(?<!\w)%s(?!\w)" % re.escape(g.OWN_USER), text, re.I):
@@ -27,7 +27,7 @@ def own(data, name):
     for _, what, excerpt in g.find(text):
         drive = re.match(r"([A-Za-z]):[\\/]+([\w.\- ]+)", excerpt)
         exists = drive and drive.group(2).lower() not in ("users", "windows") and g._exists(*drive.groups())
-        if exists or (g._HOST and excerpt.lower() == g._HOST.lower()):
+        if exists or what == "denied word" or (g._HOST and excerpt.lower() == g._HOST.lower()):
             out.append("%s: %s: %s" % (name, what, excerpt))
     for hints, rx in g.KEYS:
         if "://" not in hints and any(not re.match(r"\w", text[max(0, m.start() - 1):m.start()]) for m in rx.finditer(text)):
@@ -36,7 +36,7 @@ def own(data, name):
 
 
 def check(data, name):
-    return own(data, name) if name.startswith("tests/") else g.scan(data, name)
+    return own(data, name) if name.startswith(("tests/", "examples/")) else g.scan(data, name)
 
 
 def staged():

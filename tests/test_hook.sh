@@ -3,7 +3,8 @@
 G=${HF_GUARD_DIR:-$(cd "$(dirname "$0")/.." && pwd)}; R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); command -v cygpath >/dev/null 2>&1 && T=$(cygpath -m "$T")
 trap 'cd /; rm -rf "$T"' EXIT
-N="$T/new"; mkdir "$N"; cp -r "$G/hf_guard.py" "$G/pre-push.sh" "$G/install.py" "$G/site" "$N/"
+N="$T/new"; mkdir "$N"; cp -r "$G/hf_guard.py" "$G/pre-push.sh" "$G/install.py" "$G/site" "$G/examples" "$N/"
+export HF_GUARD_HOME="$N"
 FAILED="$T/failed"; Z=0000000000000000000000000000000000000000; U=https://huggingface.co/a/b
 ok() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; cat o 2>/dev/null; echo x >>"$FAILED"; }
@@ -35,6 +36,9 @@ B=$(git rev-parse HEAD); git config user.email alice@mail.test; for i in 1 2 3 4
 git config user.email $NR; git rebase -q -r --exec "git commit -q --amend --no-edit --allow-empty --reset-author" $B >/dev/null 2>&1; hook 0 $U "after the printed rebase"; [ $(git rev-list --count $B..HEAD) = 5 ] && echo "ok   five commits kept" || fail count
 git config user.email alice@mail.test; git commit -q --allow-empty -m w; echo alice@mail.test > "$N/allow.txt"; hook 0 $U "allow.txt"; rm "$N/allow.txt"
 
+git config user.email $NR; git commit -q --amend --no-edit --reset-author --allow-empty; hook 0 $U "before deny.txt"
+echo t >"$N/deny.txt"; hook 1 $U "author name in deny.txt"; rm "$N/deny.txt"
+
 # ---- addresses of the Hub, commits it already has, the installed hook
 cd "$T"; export GIT_CONFIG_GLOBAL="$T/gc9"; mkdir aw; cd aw
 git init -q --bare hub.git; git init -q w; git config --global url."$T/aw/hub.git".insteadOf https://huggingface.co/a/b
@@ -58,7 +62,7 @@ rm -rf ../g; git init -q --bare ../o.git; git push ../o.git HEAD:refs/heads/main
 
 # ---- this repository's own hooks
 cd "$T"; unset GIT_CONFIG_GLOBAL; export GIT_CONFIG_GLOBAL="$T/gc5"; git config --global user.name t; git config --global user.email t@mail.test
-git init -q own; cd own; cp -r "$R/.githooks" "$N/hf_guard.py" .; git config core.hooksPath .githooks; mkdir tests
+git init -q own; cd own; cp -r "$R/.githooks" "$N/hf_guard.py" "$N/examples" .; git config core.hooksPath .githooks; mkdir tests
 want() { w=$1; l=$2; shift 2; "$@" >o 2>&1; e=$?; [ $e -gt 0 ] && e=1; [ $e = $w ] && ok "own: $l" || fail "own: $l"; }
 ME=$(basename "$HOME")
 git add .; want 0 "clean commit" git commit -m "feat: start"

@@ -1,4 +1,5 @@
 """All tests at once: python tests/run.py. Needs uv, git and git-lfs; the uploads go to a local stub, never to the Hub."""
+
 import os
 import shutil
 import subprocess
@@ -19,21 +20,40 @@ def uv(script, *args, packages=()):
 
 
 def main():
-    guard = tempfile.mkdtemp()  # a copy, so your allow.txt and deny.txt change nothing
+    guard = tempfile.mkdtemp()
     for name in ("hf_guard.py", "install.py", "pre-push.sh"):
         shutil.copy(os.path.join(ROOT, name), guard)
-    shutil.copytree(os.path.join(ROOT, "site"), os.path.join(guard, "site"), ignore=shutil.ignore_patterns("__pycache__"))
-    env = dict(os.environ, HF_GUARD_DIR=guard, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    shutil.copytree(
+        os.path.join(ROOT, "site"), os.path.join(guard, "site"), ignore=shutil.ignore_patterns("__pycache__")
+    )
+    shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(guard, "examples"))
+    # A home of its own, so your allow.txt and deny.txt change nothing.
+    env = dict(
+        os.environ,
+        HF_GUARD_DIR=guard,
+        HF_GUARD_HOME=os.path.join(guard, "home"),
+        PYTHONIOENCODING="utf-8",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
     env.pop("PYTHONPATH", None)
     env.pop("HF_GUARD_SKIP", None)
     guarded = dict(env, PYTHONPATH=os.path.join(guard, "site"))
     arrays = ("numpy", "joblib", "h5py")
-    jobs = [(n, uv(n), env) for n in ("test_patterns.py", "test_text.py", "test_media.py", "test_rules.py", "test_install.py")]
-    jobs += [("test_formats.py", uv("test_formats.py", packages=arrays), env),
-             ("fuzz.py", uv("fuzz.py", "1", "15", packages=arrays), env),
-             ("fuzz_media.py", uv("fuzz_media.py", "1", "15"), env)]
-    jobs += [("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v,)), guarded)
-             for v in HUBS for n in ("test_uploads.py", "test_cli.py")]
+    jobs = [
+        (n, uv(n), env)
+        for n in ("test_patterns.py", "test_text.py", "test_media.py", "test_rules.py", "test_many.py", "test_install.py")
+    ]
+    jobs += [
+        ("test_formats.py", uv("test_formats.py", packages=arrays), env),
+        ("test_people.py", uv("test_people.py", packages=("phonenumbers", "email-normalize")), env),
+        ("fuzz.py", uv("fuzz.py", "1", "15", packages=arrays), env),
+        ("fuzz_media.py", uv("fuzz_media.py", "1", "15"), env),
+    ]
+    jobs += [
+        ("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v,)), guarded)
+        for v in HUBS
+        for n in ("test_uploads.py", "test_cli.py")
+    ]
     git = shutil.which("git")
     sh = shutil.which("sh") or os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "sh.exe")
     jobs.append(("test_hook.sh", [sh, os.path.join(HERE, "test_hook.sh").replace("\\", "/")], env))
@@ -42,7 +62,10 @@ def main():
         name, command, environment = job
         r = subprocess.run(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = r.stdout.decode("utf-8", "replace")
-        print("%s  %s  (%d checks)" % ("FAIL" if r.returncode else "ok  ", name, out.count("\nok ") + out.startswith("ok ")))
+        print(
+            "%s  %s  (%d checks)"
+            % ("FAIL" if r.returncode else "ok  ", name, out.count("\nok ") + out.startswith("ok "))
+        )
         if r.returncode:
             print("\n".join(x for x in out.splitlines() if not x.startswith("ok ")))
         return r.returncode

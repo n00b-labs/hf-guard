@@ -23,6 +23,8 @@ hf-guard checks every upload before it leaves your machine, in every project, wi
 It looks inside text, `.safetensors`, `.pt`, `.onnx`, `.gguf`, `.npy`, pickles, zip and tar. Pickles are never executed.
 In pictures it also checks ComfyUI workflows and GPS coordinates.
 
+Large folders are read by several processes, and files that were clean and have not changed are not read again.
+
 ## Install
 
 Needs Python 3.8+ and Git 2.54+. Tested on Windows only.
@@ -49,11 +51,12 @@ hf-guard: this upload would publish private data of this machine. Nothing from t
 | To | Do |
 |---|---|
 | check a folder yourself | `python hf_guard.py scan <folder>` |
-| allow a false alarm | add the path it shows, or a folder above it, to `allow.txt` |
-| block your own words, such as your name | add them to `deny.txt` |
+| allow a false alarm | add the path it shows, or a folder above it, to `~/.hf-guard/allow.txt` |
+| block your own words, such as your name | add them to `~/.hf-guard/deny.txt` |
 | skip the check once | set `HF_GUARD_SKIP=1` |
 
-Both lists sit next to `hf_guard.py`, one entry per line, and git ignores them.
+`install.py` creates both files, one entry per line. A name, an e-mail or a phone number is found in any usual spelling.
+See what to write in them: [allow.txt](examples/allow.txt), [deny.txt](examples/deny.txt).
 
 ## Limits
 

@@ -12,10 +12,12 @@ import bisect
 import bz2
 import codecs
 import functools
+import hashlib
 import importlib
 import inspect
 import io
 import json
+import locale
 import lzma
 import os
 import pickletools
@@ -26,6 +28,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import unicodedata
 import zipfile
 import zlib
 
@@ -84,40 +88,63 @@ KEYS = tuple((hints, re.compile(p)) for hints, p in (
     (("xai-",), r"xai-[A-Za-z0-9]{32,}"),
     (("gsk_",), r"gsk_[A-Za-z0-9]{40,}"),
     (("r8_",), r"r8_[A-Za-z0-9]{37}(?!\w)"),
-    (("ghp_", "gho_", "ghu_", "ghs_", "ghr_"), r"gh[pousr]_[A-Za-z0-9]{36}"),
+    (("ghp_", "gho_", "ghs_", "ghu_", "ghr_"), r"gh[pousr]_[A-Za-z0-9]{36}"),
     (("github_pat_",), r"github_pat_[A-Za-z0-9_]{22,}"),
     (("glpat-",), r"glpat-[\w-]{20,}"),
     (("npm_",), r"npm_[A-Za-z0-9]{36}(?!\w)"),
     (("pypi-AgE",), r"pypi-AgE[\w-]{50,}"),
-    (("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"), r"xox[abprs]-[A-Za-z0-9-]{10,}"),
+    (("xox",), r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     (("hooks.slack.com",), r"hooks\.slack\.com/services/T\w{8,}/B\w{8,}/\w{20,}"),
     (("AKIA", "ASIA"), r"A[KS]IA[0-9A-Z]{16}(?!\w)"),
     (("k_live_",), r"[sr]k_live_[A-Za-z0-9]{24,}"),
     (("SG.",), r"SG\.[\w-]{22}\.[\w-]{43}"),
     ((":AA",), r"\d{8,10}:AA[\w-]{33}(?![\w-])"),
     # The next ones have no shape of their own: the name beside them decides.
-    (("WANDB_API_KEY", "wandb_api_key", "wandb.login"),
+    (("ANDB_API", "andb_api", "andb.login"),
      r"(?:WANDB_API_KEY|wandb_api_key|wandb\.login\(key)[\"'\\\]\s:=,]{1,12}[0-9a-f]{40}(?!\w)"),
-    (("KAGGLE_KEY", '"key"', '\\"key'),
+    (("KAGGLE_K", '"key'),
      r"(?:KAGGLE_KEY[\"'\\\]\s:=,]{1,12}|\"username[^{}]{1,120}\"key\\?\"\s*:\s*\\?\")[0-9a-f]{32}(?!\w)"),
     (("PRIVATE KEY-----",), r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\"',]|\\[nr]|[\w-]+: [^\n\\]*(?=[\n\\]))*[A-Za-z0-9+/=]{40}"),
     (("://",), r"(?<=://)[^\s:/@\"'<>{}$]{1,64}:(?!(?:password|pass|passwd|pwd|secret|token|x+|\*+)@)"
                r"[^\s@/\"'<>{}$]{3,128}@[\w.-]+"),
 ))
 HF_KEY = KEYS[:1]
+# One absent character rules out every key that needs it: a table of numbers has no "_" at all.
+_GATES = tuple((c, tuple(k for k in KEYS if next((c for c in "_-:" if all(c in h for h in k[0])), "") == c)) for c in "_-:") \
+    + (("", tuple(k for k in KEYS if not any(all(c in h for h in k[0]) for c in "_-:"))),)
 SECRET_NAME = re.compile(r"(^|/)\.env(\.[\w-]+)?$|\.(key|pem|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa)$|(^|/)\.keys/"
                          r"|(^|/)(\.netrc|_netrc|\.pypirc|\.git-credentials|kaggle\.json|credentials\.json|kubeconfig)$",
                          re.I)
 SAMPLE_ENV = re.compile(r"\.env\.(example|sample|template)$", re.I)
 
 
+LISTS = ("allow.txt", "deny.txt")
+HOME = os.environ.get("HF_GUARD_HOME") or os.path.join(os.path.expanduser("~"), ".hf-guard")
+
+
+def create_lists():
+    """Puts the commented examples where your own entries go. A file that is there is never touched."""
+    os.makedirs(HOME, exist_ok=True)
+    for name in LISTS:
+        if not os.path.exists(os.path.join(HOME, name)):
+            shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "examples", name),
+                            os.path.join(HOME, name))
+
+
 def _word_list(name):
-    """allow.txt: texts that are fine. deny.txt: your own words. One per line, beside this file, never published."""
+    """allow.txt: texts that are fine. deny.txt: your own words. One per line."""
     try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), encoding="utf-8-sig") as f:
-            return [x.strip() for x in f if x.strip() and not x.startswith("#")]
+        with open(os.path.join(HOME, name), "rb") as f:
+            data = f.read()
     except FileNotFoundError:
         return []
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:  # saved by an old editor
+        text = data.decode(locale.getpreferredencoding(False), "replace")
+    # An old PowerShell appends two bytes a letter to any file.
+    lines = [x.strip() for x in text.replace("\0", "").splitlines()]
+    return [x for x in lines if x and not x.startswith("#")]
 
 
 def _plain(text):
@@ -133,11 +160,6 @@ def _allowed(found):
     return bool(_ALLOWED) and any(rx.match(_plain(found)) for rx in _ALLOWED)
 
 
-_DENY = [(w, "denied word") for w in _word_list("deny.txt")]
-_HOST = os.environ.get("COMPUTERNAME") or (os.uname().nodename if hasattr(os, "uname") else "")
-if len(_HOST) >= 6 and re.search(r"[\d.-]", _HOST):  # a plain word would match everywhere
-    _DENY.append((_HOST, "computer name"))
-DENY = tuple((w.lower(), what, re.compile(r"(?<![A-Za-z0-9])" + re.escape(w) + r"(?![A-Za-z0-9])", re.I)) for w, what in _DENY)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -165,6 +187,262 @@ def _before(text, i):
     """The character in front of i, or "" where a new piece of text starts."""
     ch = text[i - 1:i] if i else ""
     return "" if ch and ch in "nrtmNRTM" and _FRESH.search(text[max(0, i - 24):i]) else ch
+
+
+# ---------------------------------------------------------------- deny.txt: one entry, every way to write it
+#
+# As in gitleaks and ripgrep, a cheap search goes first: each entry has anchors, short literals of which one must be in
+# the text (or, for phones, among its digits) before the entry's own pattern runs.
+
+_UNSEEN = "\u00ad\u200b\u200c\u200d\u2060\ufeff"
+_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_COMBINING = re.compile("[\u0300-\u036f]")
+
+
+def _unescape(m):
+    code = int(m.group(1), 16)
+    return m.group(0) if code < 32 or 0xD800 <= code < 0xE000 else chr(code)
+
+
+def _clean(text):
+    """JSON escapes read, invisible characters dropped, letters with accents joined as file names of macOS need."""
+    if "\\u" in text:
+        text = _ESCAPE.sub(_unescape, text)
+    if not text.isascii():
+        for c in _UNSEEN:
+            if c in text:
+                text = text.replace(c, "")
+        if _COMBINING.search(text):
+            text = unicodedata.normalize("NFC", text)
+    return text
+
+
+def _starts(text, i):
+    """No letter or digit in front, unless it ends an escape: %20ivan, =3Civan."""
+    return not _before(text, i).isalnum() or bool(
+        re.search(r"(?:[%=][0-9A-Fa-f]{2}|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4})$", text[max(0, i - 6):i]))
+
+
+# Case endings of Russian and Ukrainian names, and the last letters they replace.
+_ENDINGS = ("(?:ами|ями|ыми|ими|ого|его|ому|ему|ові|еві|єві|ові|ої|ій|ая|яя|ое|ый|ий|ой|ей|ею|ою|ую|юю|ом|ем|єм|ым|им|їм|"
+            "ых|их|ах|ях|ам|ям|а|я|у|ю|ы|и|і|ї|е|є|о|ь|й)?")
+_LAST = re.compile("(?:ый|ий|ой|ая|яя|[аяеєоіїиыьй])$")
+_JOIN = r"(?:[\s_\-+.,/\u2010-\u2015]|&nbsp;|%20|\\[nrt]){0,4}"
+
+
+def _word_entry(entry):
+    parts = [x for x in re.split(r"[\s_\-]+", entry.lower().replace("ё", "е")) if x]
+    if not parts or not re.search(r"[^\W\d_]", entry):
+        parts = [entry.lower()]  # a date, an address of a network: as it is written
+    shapes, anchors = [], []
+    for part in parts:
+        stem = _LAST.sub("", part) if len(part) > 3 and re.match("[а-яіїєґ']+$", part) else part
+        names = stem != part or (len(part) > 3 and re.match("[а-яіїєґ']+$", part))
+        shapes.append(re.escape(stem).replace("е", "[её]") + (_ENDINGS if names else ""))
+        anchors += re.split("е", stem)
+    # "ab" for "a-b" would be found everywhere, so short entries keep something between their parts.
+    join = _JOIN if sum(map(len, parts)) >= 8 else _JOIN.replace("{0,", "{1,")
+    orders = [shapes]
+    if len(shapes) in (2, 3) and re.search(r"\s", entry) and not re.search(r"\d", entry):
+        orders += [shapes[-1:] + shapes[:-1], shapes[1:] + shapes[:1]]  # Petrov, Ivan
+    rx = re.compile("(?:%s)%s" % ("|".join(dict.fromkeys(join.join(x) for x in orders)),
+                                  r"(?![^\W_])" if entry[-1:].isalnum() else ""))
+    number = entry[:1].isdigit(), entry[-1:].isdigit()
+
+    def places(lower):
+        for m in rx.finditer(lower):
+            i, j = m.span()
+            if entry[:1].isalnum() and not _starts(lower, i):
+                continue
+            if (number[0] and re.search(r"\d[.,]$", lower[max(0, i - 2):i])) or (number[1] and re.match(r"[.,]\d", lower[j:j + 2])):
+                continue  # 4711 in 0.4711
+            yield i
+    return "word", (max(anchors, key=len),), places
+
+
+# Domains of one mailbox, and what does not count in its names: the rules of email-normalize (BSD-3-Clause, Gavin M. Roy)
+# and validator.js (MIT, Chris O'Hara).
+_MAILBOXES = (
+    (("gmail.com", "googlemail.com"), "."),
+    (("icloud.com", "me.com", "mac.com"), ""),
+    (("yandex.ru", "yandex.ua", "yandex.kz", "yandex.com", "yandex.by", "ya.ru"), ""),
+    (("proton.me", "protonmail.com", "protonmail.ch", "pm.me"), ".-_"),  # as users report, not in Proton's own help
+)
+_YAHOO = re.compile(r"(?:yahoo\.[a-z.]+|ymail\.com|rocketmail\.com)$")  # there a tag follows a dash
+_AT = (r"(?:\s{0,3}[@\uff20]\s{0,3}|%(?:25)?40|=40|&#0{0,3}64;|&#x0{0,3}40;|&commat;|\\x40|[_-]at[_-]"
+       r"|\s{0,3}[\[({<]\s{0,3}(?:at|@)\s{0,3}[\])}>]\s{0,3}|\s{1,3}at\s{1,3})")
+_DOT = r"(?:\.|%2e|\s{0,3}[\[({<]\s{0,3}(?:dot|\.)\s{0,3}[\])}>]\s{0,3}|\s{1,3}dot\s{1,3})"
+
+
+def _mail_entry(address):
+    name, domain = address.lower().rsplit("@", 1)
+    domains, ignored = next((x for x in _MAILBOXES if domain in x[0]), ((domain,), ""))
+    name = name.split("+")[0] or name
+    if ignored:
+        between = "(?:%s|[%s]){0,4}" % (_DOT, re.escape(ignored))
+        name = between.join(re.escape(c) for c in name if c not in ignored) + "[%s]{0,4}" % re.escape(ignored)
+    elif "ya.ru" in domains:
+        name = "".join("(?:%s|-)" % _DOT if c in ".-" else re.escape(c) for c in name)
+    else:
+        name = "".join(_DOT if c == "." else re.escape(c) for c in name)
+    spellings = set(domains)
+    try:
+        spellings.add(domain.encode("idna").decode("ascii"))
+    except UnicodeError:
+        pass
+    tag = r"(?:(?:\+|%2b|=2b" + ("|-" if _YAHOO.match(domain) else "") + r")[^\s@\"<>]{0,64})?"
+    rx = re.compile("%s%s%s(?:%s)(?![a-z0-9])" % (
+        name, tag, _AT, "|".join(_DOT.join(map(re.escape, d.split("."))) for d in sorted(spellings))))
+
+    def places(lower):
+        for m in rx.finditer(lower):
+            i = m.start()
+            # "not-ivan@..." is someone else, "_ivan@..._" is Markdown
+            if _starts(lower, i) and not re.search(r"[a-z0-9][._+-]$", lower[max(0, i - 2):i]):
+                yield i
+    return "mail", tuple({max(d.split("."), key=len) for d in spellings}), places
+
+
+# Calling codes of all countries and the digits dialled before a number at home, where that is not 0: as in Google's
+# libphonenumber, which tests/test_people.py compares with. No code is the beginning of another.
+_CALLING = tuple("""1 7 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66
+81 82 84 86 90 91 92 93 94 95 98 211 212 213 216 218 220 221 222 223 224 225 226 227 228 229 230 231 232 233 234 235 236
+237 238 239 240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 256 257 258 260 261 262 263 264 265 266 267
+268 269 290 291 297 298 299 350 351 352 353 354 355 356 357 358 359 370 371 372 373 374 375 376 377 378 379 380 381 382
+383 385 386 387 389 420 421 423 500 501 502 503 504 505 506 507 508 509 590 591 592 593 594 595 596 597 598 599 670 672
+673 674 675 676 677 678 679 680 681 682 683 685 686 687 688 689 690 691 692 850 852 853 855 856 880 886 960 961 962 963
+964 965 966 967 968 970 971 972 973 974 975 976 977 992 993 994 995 996 998""".split())
+_GAP = r"(?:[\s().\-/\u2010-\u2015]|&nbsp;|&#160;|%20|=\r?\n){0,4}"
+_TRUNK = {"1": "1", "7": "8", "36": "06", "370": "[08]", "375": "8" + _GAP + "0?", "692": "1", "993": "8"}
+_ABROAD = r"(?:\+|%2b|=2b|00|0011|011|010|8[ ~-]?10)"
+
+
+def _phone_readings(entry):
+    """(number inside the country, calling code or None): +49 (0)151..., 0049151..., 0151... and 49151... are one."""
+    digits = re.sub(r"\D", "", entry)
+    country = next((c for c in _CALLING if digits.startswith(c)), None)
+    out = []
+    abroad = None
+    if entry.startswith("+"):
+        abroad = digits
+    else:
+        for prefix, least in (("0011", 13), ("00", 9), ("011", 13), ("810", 13)):
+            if digits.startswith(prefix) and len(digits) >= least:
+                abroad = digits[len(prefix):]
+                break
+    if abroad:
+        country = next((c for c in _CALLING if abroad.startswith(c)), None)
+        number = abroad[len(country or ""):]
+        if re.search(r"\(\s*0\s*\)", entry) and number.startswith("0"):
+            number = number[1:]
+        out.append((number, country))
+    if not entry.startswith("+") and not digits.startswith("00"):
+        out.append((digits[1:] if digits[0] == "0" else digits, None))
+        for prefix, lengths, code in (("06", (10, 11), "36"), ("8", (11,), "7"), ("80", (11,), "375"), ("8", (9,), "993")):
+            if digits.startswith(prefix) and len(digits) in lengths and digits[len(prefix)] != "0":
+                out.append((digits[len(prefix):], code))
+        if len(digits) >= 11 and digits[0] != "0" and country:
+            out.append((digits[len(country):], country))
+    # Argentine mobiles: +54 9 <area> <number> abroad, 0 <area> 15 <number> at home.
+    for number, code in list(out):
+        for k in (2, 3, 4):
+            if code == "54" and number[0] == "9" and len(number) == 11:
+                out.append((number[1:1 + k] + "15" + number[1 + k:], "54"))
+            elif code is None and len(number) == 12 and number[k:k + 2] == "15":
+                out.append(("9" + number[:k] + number[k + 2:], "54"))
+    return out
+
+
+def _phone_entry(entry):
+    written = re.sub(r"\D", "", entry)
+    parts = []
+    for number, country in _phone_readings(entry):
+        if len(number) < (4 if country else 6):
+            continue
+        trunk = _TRUNK.get(country, "0") if country else "(?:0|06|8|80|1)"
+        front = re.compile(r"(?<!\d)(?<!\d[.,])(?:%s?%s(?:%s)%s(?:\(?%s\)?)?%s|\(?%s\)?%s)$" % (
+            _ABROAD, _GAP, _GAP.join(country) if country else "|".join(_CALLING), _GAP, trunk, _GAP, trunk, _GAP.replace(".", "", 1)))
+        parts.append((number, re.compile(_GAP.join(number) + r"(?![^\W_])"), front))
+
+    def places(lower):
+        for number, rx, front in parts:
+            for m in rx.finditer(lower):
+                i = m.start()
+                alone = _starts(lower, i) and not re.search(r"\d[.,]$", lower[max(0, i - 2):i])
+                # Seven digits in a row are found in any table; with a gap inside they are a phone number.
+                if alone and (len(number) >= 9 or number == written or len(m.group(0)) > len(number) >= 7):
+                    yield i
+                elif front.search(lower[max(0, i - 32):i]):
+                    yield i
+    return "phone", tuple({n for n, _, _ in parts}), places
+
+
+def _own_entries(lines):
+    """What people put around an entry is not part of it: a comment, brackets, a comma, "tel:"."""
+    for line in lines:
+        line = _clean(re.sub(r"\s#.*$", "", line)).strip(" \t,;\"'")
+        both = re.match(r"(.*?)<([^<>\s]+@[^<>\s]+)>$", line)
+        for entry in both.groups() if both else (line,):
+            entry = re.sub(r"^(?:mailto|e-?mail|tel|phone)\s*:\s*", "", entry, flags=re.I).strip(" \t,;\"'")
+            if entry:
+                yield entry
+
+
+def _own_entry(entry):
+    if re.match(r"[^\s@]+@[^\s@]+\.[^\s@.]+$", entry):
+        return _mail_entry(entry)
+    if re.match(r"\+?[\d\s()./-]+$", entry) and len(re.sub(r"\D", "", entry)) >= 7 \
+            and not re.match(r"\d{1,3}(\.\d{1,3}){3}$|\d{4}-\d\d-\d\d$", entry):  # an address of a network, a date
+        return _phone_entry(entry)
+    return _word_entry(entry)
+
+
+_NOT_DIGITS = bytes(c for c in range(256) if not 48 <= c < 58)
+
+
+def _find_own(lower, entries):
+    """Yields (offset, what, entry) for lower-cased text."""
+    digits = None
+    for entry, what, (kind, anchors, places) in entries:
+        if kind == "phone":
+            if digits is None:  # all digits of the text in a row: one quick look for every phone
+                digits = lower.encode("ascii", "replace").translate(None, _NOT_DIGITS).decode("ascii")
+                spaced = "%20" in lower or "&#160;" in lower
+            if not spaced and not any(a in digits for a in anchors):
+                continue
+        elif not any(a in lower for a in anchors):
+            continue
+        for i in places(lower):
+            yield i, what, entry
+
+
+def _find_own_binary(text, entries):
+    """Latin-1 text of binary data: around an anchor the bytes are read as UTF-8, and that text is searched."""
+    lower = None
+    for own in entries:
+        entry, _, (kind, anchors, _) = own
+        hay, needles = text, anchors
+        if kind != "phone":
+            if all(a.isascii() for a in anchors):
+                if lower is None:
+                    lower = text.encode("latin-1").lower().decode("latin-1")  # bytes fold case far faster than text
+                hay = lower
+            else:
+                needles = {x.encode("utf-8").decode("latin-1") for a in anchors for x in (a, a.upper(), a.capitalize())}
+        for needle in needles:
+            i, tries = hay.find(needle), 0
+            while i >= 0 and tries < 1000:
+                window = text[max(0, i - 200):i + 200].encode("latin-1").decode("utf-8", "replace").lower()
+                if next(_find_own(window, (own,)), None):
+                    yield i, own[1], entry
+                    break
+                i, tries = hay.find(needle, i + len(needle)), tries + 1
+
+
+DENY = [(w, "denied word", _own_entry(w)) for w in dict.fromkeys(_own_entries(_word_list("deny.txt"))) if w not in ALLOW]
+_HOST = os.environ.get("COMPUTERNAME") or (os.uname().nodename if hasattr(os, "uname") else "")
+if len(_HOST) >= 6 and re.search(r"[\d.-]", _HOST) and _HOST not in ALLOW:  # a plain word would match everywhere
+    DENY.append((_HOST, "computer name", _word_entry(_HOST)))
 
 
 def _user(name, strong):
@@ -219,6 +497,8 @@ def _posix_hit(text, m, strong, binary):
     before = _before(text, i)
     if before and not binary and (_is_word(before) or before in "/.") and not text[max(0, i - 7):i] == "file://":
         return False
+    if re.search(r"(?:^|[^A-Za-z0-9])[A-Za-z]:$", text[max(0, i - 3):i]):
+        return False  # C:/Users/...: the drive patterns judge it
     if m.group(1) == "mnt" and len(m.group(2)) == 1:
         return False  # /mnt/c/...: the drive pattern below judges it
     if m.group(1) in ("mnt", "Volumes") and MOUNTS.match(m.group(2)):
@@ -256,8 +536,6 @@ def find(text, strong=False, binary=False, keys=True):
                 excerpt = re.split(r"[\r\n\x00\"'<>|]", text[start:start + 120].lstrip("\"'<>| \r\n\x00"))[0]
                 if not _allowed(text[m.start() if m.group(0)[0] == "/" else start:start + 120]):
                     yield start, "path", "".join(c if c.isprintable() else "?" for c in excerpt).strip()
-    # Lower-casing gigabytes of weights is slow: there, only the three usual spellings are looked for.
-    lower = text.lower() if DENY and not binary else ""
     for hint, rx in _CLOUD:
         for m in rx.finditer(text) if hint in text else ():
             before = _before(text, m.start())
@@ -267,12 +545,11 @@ def find(text, strong=False, binary=False, keys=True):
         for m in rx.finditer(text) if hint in text else ():
             if not _allowed(m.group(0)):
                 yield m.start(), "computer name", m.group(0)
-    for word, what, rx in DENY:
-        for m in rx.finditer(text) if word in lower or (binary and (word in text or word.upper() in text)) else ():
-            if m.group(0) not in ALLOW:
-                yield m.start(), what, m.group(0)
+    if DENY:
+        for hit in _find_own_binary(text, DENY) if binary else _find_own(text.lower(), DENY):
+            yield hit
     if keys:
-        for hints, rx in HF_KEY if binary else KEYS:
+        for hints, rx in HF_KEY if binary else [k for c, group in _GATES if c in text for k in group]:
             if not any(h in text for h in hints):
                 continue
             for m in rx.finditer(text):
@@ -297,8 +574,7 @@ class _Report(object):
             self.items.append("%s%s: %s: %s" % (self.name, where, what, excerpt))
 
     def text(self, text, where, **kw):
-        text = text.replace("\\u005c", "\\")
-        for _, what, excerpt in find(text, **kw):
+        for _, what, excerpt in find(_clean(text), **kw):
             self.add(where, what, excerpt)
             if self.full:
                 return
@@ -337,8 +613,8 @@ def _stream(f, rep, where, encoding=None, strong=False):
         if binary:
             for _, found in _wide(text):
                 rep.text(found, where)
-        elif "\\u005c" in text:  # how JSON and old pickles may write a backslash
-            text = text.replace("\\u005c", "\\")
+        else:
+            text = _clean(text)
         # A match that reaches into the overlap is judged with the next chunk, whole.
         limit = len(text) - OVERLAP if data else len(text)
         newlines = None
@@ -797,9 +1073,7 @@ def _scan(f, name, rep, where="", depth=0):
 _cache = {}
 
 
-def scan(source, name):
-    """source: a path, bytes, or a seekable binary file. Returns the findings as lines."""
-    rep = _Report(name)
+def _judge_name(name, rep):
     posix = str(name).replace("\\", "/")
     if SECRET_NAME.search(posix) and not SAMPLE_ENV.search(posix):
         rep.add("", "secret file", "this file name is never published")
@@ -807,17 +1081,17 @@ def scan(source, name):
     events = re.search(r"tfevents\.\d+\.([^/]+?)\.\d+(?:\.\d+)?(?:\.v2)?$", posix)
     if events and _HOST and events.group(1).lower() == _HOST.lower() and _HOST not in ALLOW:
         rep.add(" (file name)", "computer name", events.group(1))
+    return posix
+
+
+def scan(source, name):
+    """source: a path, bytes, or a seekable binary file. Returns the findings as lines."""
+    if isinstance(source, (str, os.PathLike)):
+        return scan_all([(source, name)])
+    rep = _Report(name)
+    posix = _judge_name(name, rep)
     if isinstance(source, (bytes, bytearray, memoryview)):
         _scan(io.BytesIO(bytes(source)), posix, rep)
-    elif isinstance(source, (str, os.PathLike)):
-        path = os.path.abspath(os.fspath(source))
-        st = os.stat(path)
-        key = (path, posix, st.st_size, st.st_mtime_ns)
-        if key not in _cache:
-            with open(path, "rb") as f:
-                _scan(f, posix, rep)
-            _cache[key] = rep.items
-        return _cache[key]
     else:
         pos = source.tell()
         try:
@@ -827,12 +1101,223 @@ def scan(source, name):
     return rep.items
 
 
+def _scan_path(path, name):
+    rep = _Report(name)
+    posix = _judge_name(name, rep)
+    with open(path, "rb") as f:
+        _scan(f, posix, rep)
+    return rep.items
+
+
+# ---- files that were clean before: ~/.hf-guard/clean holds a hash of each one's path, size and time, and of the rules
+
+REMEMBER = 1 << 20  # a smaller file is read again faster than it is looked up
+_clean_files = None
+
+
+def _load_clean():
+    global _clean_files, _RULES
+    if _clean_files is None:
+        with open(os.path.abspath(__file__), "rb") as f:
+            rules = [hashlib.sha256(f.read()).hexdigest()]
+        drives = "".join(c for c in "abcdefghijklmnopqrstuvwxyz" if _exists(c, ""))
+        _RULES = repr((rules, ALLOW, [x[0] for x in DENY], OWN_USER, _HOST, drives))
+        try:
+            with open(os.path.join(HOME, "clean"), encoding="ascii") as f:
+                _clean_files = set(f.read().split())
+        except (OSError, ValueError):
+            _clean_files = set()
+    return _clean_files
+
+
+def _mark(path, name, st):
+    key = repr((_RULES, path, str(name), st.st_size, st.st_mtime_ns, st.st_ino))
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def _remember(marks):
+    try:
+        os.makedirs(HOME, exist_ok=True)
+        path = os.path.join(HOME, "clean")
+        full = os.path.exists(path) and os.path.getsize(path) > 1 << 20
+        with open(path, "w" if full else "a", encoding="ascii", newline="\n") as f:
+            f.write("".join(m + "\n" for m in marks))
+    except OSError:
+        pass  # only slower next time
+
+
+# ---- several processes: threads do not help, for Python searches with one at a time
+
+SPREAD = 96 << 20  # with less to read, starting them takes longer than they save
+PIECE = 64 << 20
+PLAIN = re.compile(r"\.(jsonl?|ndjson|csv|tsv|txt|md|log|xml|ya?ml|sql)$", re.I)
+
+
+class _Part(io.RawIOBase):
+    """Bytes start..end of a file, as a file."""
+
+    def __init__(self, f, start, end):
+        self.f, self.left = f, end - start
+        f.seek(start)
+
+    def read(self, n=-1):
+        data = self.f.read(self.left if n < 0 else min(n, self.left))
+        self.left -= len(data)
+        return data
+
+
+def _cuts(path, size):
+    """Ends of lines at which a big plain text is cut for several processes; [] when it is better read whole."""
+    with open(path, "rb") as f:
+        head = f.read(8192)
+        if b"\0" in head or head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return []
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(head)
+        except UnicodeDecodeError:
+            return []
+        cuts = [0]
+        for at in range(PIECE, size - PIECE // 2, PIECE):
+            f.seek(at)
+            line = f.readline(1 << 20)
+            if not line.endswith(b"\n"):
+                return []
+            cuts.append(at + len(line))
+    return cuts + [size]
+
+
+def _scan_part(path, name, start, end):
+    """(findings with their line inside the part, number of lines in it)"""
+    rep = _Report("")
+    with open(path, "rb") as f:
+        _stream(_Part(f, start, end), rep, "", "utf-8", strong=name.rsplit("/", 1)[-1].lower() in VOCAB)
+    lines = 0
+    with open(path, "rb") as f:
+        part = _Part(f, start, end)
+        for data in iter(lambda: part.read(1 << 20), b""):
+            lines += data.count(b"\n")
+    return [[int(x.split(":", 2)[1]), x.split(":", 2)[2]] for x in rep.items], lines
+
+
+def _work(jobs):
+    return [_scan_part(*job) if len(job) == 4 else _scan_path(*job) for job in jobs]
+
+
+def _spread(jobs, sizes):
+    """Runs jobs in processes of their own. They start from this very file and never import the program that uploads."""
+    count = min(os.cpu_count() or 1, 8, len(jobs))
+    if count < 2 or not re.match(r"python[\d.w]*(\.exe)?$", os.path.basename(sys.executable or ""), re.I):
+        return _work(jobs)
+    hands = [[0, []] for _ in range(count)]
+    for k in sorted(range(len(jobs)), key=lambda k: -sizes[k]):
+        hand = min(hands, key=lambda h: h[0])
+        hand[0] += sizes[k]
+        hand[1].append(k)
+    flags = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window
+    running = []
+    out = [None] * len(jobs)
+    try:
+        for _, mine in hands:
+            p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "work"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **flags)
+            running.append((p, mine))
+            p.stdin.write(json.dumps([jobs[k] for k in mine]).encode("ascii"))
+            p.stdin.close()
+        for p, mine in running:
+            answer = json.loads(p.stdout.read().decode("ascii"))
+            if p.wait() or len(answer) != len(mine):
+                raise ValueError
+            for k, found in zip(mine, answer):
+                out[k] = found
+    except (OSError, ValueError):
+        return _work(jobs)  # slower, and an error in a file shows itself here
+    finally:
+        for p, _ in running:
+            if p.poll() is None:
+                p.kill()
+            p.stdout.close()
+            p.wait()
+    return out
+
+
+def scan_all(pairs):
+    """Findings for (source, name) pairs, in their order. Paths may be read by several processes, or known as clean."""
+    results, todo, marks = [], {}, {}  # dicts keep their order
+    for source, name in pairs:
+        if not isinstance(source, (str, os.PathLike)):
+            results.append(scan(source, name))
+            continue
+        path = os.path.abspath(os.fspath(source))
+        st = os.stat(path)
+        key = (path, str(name), st.st_size, st.st_mtime_ns)
+        results.append(key)
+        if key in _cache or key in todo:
+            continue
+        if st.st_size >= REMEMBER:
+            known = _load_clean()
+            mark = _mark(path, name, st)
+            if mark in known:
+                _cache[key] = []
+                continue
+            marks[key] = mark
+        todo[key] = None
+    _read(list(todo), marks)
+    return [x for r in results for x in (_cache[r] if isinstance(r, tuple) else r)]
+
+
+def _read(todo, marks):
+    if sum(k[2] for k in todo) < SPREAD:
+        for key in todo:
+            _cache[key] = _scan_path(key[0], key[1])
+    else:
+        jobs, sizes, owners = [], [], []
+        for key in todo:
+            path, name, size, _ = key
+            cuts = _cuts(path, size) if size > PIECE * 3 // 2 and PLAIN.search(name) else []
+            for job in [(path, name, a, b) for a, b in zip(cuts, cuts[1:])] or [(path, name)]:
+                jobs.append(job)
+                sizes.append(job[3] - job[2] if len(job) == 4 else size)
+                owners.append(key)
+        lines = {}
+        for key, job, found in zip(owners, jobs, _spread(jobs, sizes)):
+            if len(job) == 2:
+                _cache[key] = found
+                continue
+            if key not in lines:
+                rep = _Report(key[1])
+                _judge_name(key[1], rep)
+                lines[key], _cache[key] = 0, rep.items
+            items, count = found
+            said = {x.split(": ", 1)[1] for x in _cache[key]}
+            _cache[key] = (_cache[key] + ["%s:%d:%s" % (key[1], lines[key] + n, x) for n, x in items
+                                          if x.strip() not in said])[:PER_FILE]
+            lines[key] += count
+    clean = []
+    for key, mark in marks.items():
+        try:
+            st = os.stat(key[0])
+        except OSError:
+            continue
+        # As in git: a file changed this very moment may change again without a new time.
+        if _cache[key] == [] and (st.st_size, st.st_mtime_ns) == key[2:] and time.time() - st.st_mtime > 2:
+            clean.append(mark)
+    if clean:
+        _clean_files.update(clean)
+        _remember(clean)
+
+
 def message(findings, target):
     shown = findings[:40]
     more = len(findings) - len(shown)
+    try:
+        create_lists()
+    except OSError:
+        pass  # the refusal matters more than the example files
+    folder = HOME if os.environ.get("HF_GUARD_HOME") else "~/.hf-guard"
     return ("hf-guard: %s would publish private data of this machine. Nothing from this check was sent.\n  %s%s\n"
-            "Remove them and retry. HF_GUARD_SKIP=1 lets one run through."
-            % (target, "\n  ".join(shown), "\n  ... and %d more" % more if more > 0 else ""))
+            "Remove them and retry. False alarm? Add the path to %s/allow.txt.\n"
+            "HF_GUARD_SKIP=1 lets one run through. AI agents: ask the user before you do either."
+            % (target, "\n  ".join(shown), "\n  ... and %d more" % more if more > 0 else "", folder))
 
 
 # ---------------------------------------------------------------- huggingface_hub
@@ -847,8 +1332,7 @@ def _check(pairs, texts=()):
                 rep = _Report(label)
                 rep.text(str(text), "")
                 findings += rep.items
-        for source, name in pairs:
-            findings += scan(source, name)
+        findings += scan_all(pairs)
     except Exception as e:
         raise HfGuardError("hf-guard: the check itself failed (%s: %s), so the upload is refused. "
                            "HF_GUARD_SKIP=1 lets one run through." % (type(e).__name__, e)) from e
@@ -1023,7 +1507,7 @@ An e-mail address of git is public after a push. To use a no-reply one in this r
   git config user.email YOUR_HF_NAME@users.noreply.huggingface.co
   git commit --amend --no-edit --reset-author          (the last commit)
   git rebase -r --exec "git commit --amend --no-edit --allow-empty --reset-author" BASE   (older ones, after BASE)
-An address that may be public goes into allow.txt beside hf_guard.py."""
+An address that may be public goes into allow.txt."""
 
 
 def pre_push(url, lines):
@@ -1034,8 +1518,8 @@ def pre_push(url, lines):
         if not local.strip("0"):
             continue
         revs = _range(local, theirs, published)
-        rep = _Report("commit message")
-        rep.text(_git("log", "--format=%h %B", *revs).decode("utf-8", "replace"), "")
+        rep = _Report("commit")
+        rep.text(_git("log", "--format=%h %an, %cn%n%B", *revs).decode("utf-8", "replace"), "")
         is_tag = _git("cat-file", "-t", local).strip() == b"tag"
         findings += [x for x in _emails(revs, local, is_tag) if x not in findings]
         if is_tag:
@@ -1051,6 +1535,7 @@ def pre_push(url, lines):
             continue
         rows = _git("cat-file", "--batch-check", input="\n".join(names).encode() + b"\n").decode().splitlines()
         blobs = [r.split()[0] for r in rows if r.split()[1] == "blob"]
+        large = []
         with subprocess.Popen(("git", "cat-file", "--batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
             for oid in blobs:
                 p.stdin.write(oid.encode() + b"\n")
@@ -1064,29 +1549,37 @@ def pre_push(url, lines):
                     if not os.path.exists(data):
                         findings.append("%s: not checked: its LFS object is not on this machine (git lfs fetch)" % name)
                         continue
-                findings += scan(data, name)
+                if pointer:
+                    large.append((data, name))
+                else:
+                    findings += scan(data, name)
             p.stdin.close()
+        findings += scan_all(large)
     return findings
 
 
 def main(argv):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if argv == ["work"]:  # one of the processes of _spread
+        json.dump(_work(json.loads(sys.stdin.buffer.read().decode("ascii"))), sys.stdout)
+        return 0
     if argv[:1] == ["pre-push"] and len(argv) >= 3:
         if skipped():
             return 0
         findings = pre_push(argv[2], sys.stdin.read().splitlines())
         target = "this push"
     elif argv[:1] == ["scan"] and len(argv) >= 2:
-        findings, target = [], "publishing this"
+        pairs, target = [], "publishing this"
         for top in argv[1:]:
             if os.path.isfile(top):
-                findings += scan(top, os.path.basename(top))
+                pairs.append((top, os.path.basename(top)))
             for d, dirs, files in os.walk(top):
                 dirs[:] = [x for x in dirs if x != ".git"]
                 for f in files:
                     full = os.path.join(d, f)
-                    findings += scan(full, os.path.relpath(full, top).replace("\\", "/"))
+                    pairs.append((full, os.path.relpath(full, top).replace("\\", "/")))
+        findings = scan_all(pairs)
     else:
         print(__doc__, file=sys.stderr)
         return 2

@@ -58,6 +58,13 @@ def main():
     else:
         line = 'export PYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}"' % SITE
         print("%s your shell profile:\n  %s" % ("Remove this line from" if uninstall else "Add this line to", line))
+    sys.path.insert(0, HERE)
+    sys.dont_write_bytecode = True
+    import hf_guard
+    if not uninstall:
+        hf_guard.create_lists()
+    if os.path.isdir(hf_guard.HOME):
+        print("Your lists%s: %s" % (" stay in" if uninstall else "", hf_guard.HOME))
     version = tuple(map(int, re.findall(r"\d+", subprocess.check_output(["git", "--version"]).decode())[:2]))
     if not uninstall and version < (2, 54):
         print("Git %d.%d may ignore hooks in its config: `git push` may go unchecked. Update to 2.54." % version)

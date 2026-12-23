@@ -3,6 +3,7 @@
 import io, json, os, pathlib, pickle, struct, sys, tarfile, tempfile, time, zipfile, zlib
 
 GUARD = os.environ.get("HF_GUARD_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("HF_GUARD_HOME", tempfile.mkdtemp())  # your own lists change nothing here
 sys.dont_write_bytecode = True
 sys.path.insert(0, GUARD)
 import hf_guard as g
