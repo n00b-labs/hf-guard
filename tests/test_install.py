@@ -39,6 +39,17 @@ def run(what, program=PROGRAM, fails=False):
     return r.returncode
 
 
+def pasted(line):
+    """The exit code of a printed command in PowerShell, cmd and Git Bash."""
+    bash = next(str(x / "bin" / "bash.exe") for x in pathlib.Path(shutil.which("git")).parents if (x / "bin" / "bash.exe").exists())
+    ends = {
+        ("powershell", "-NoProfile", "-Command", "-"): "\nexit $LASTEXITCODE\n",
+        ("cmd", "/d"): "\nexit /b %errorlevel%\n",
+        (bash, "-s"): "\nexit $?\n",
+    }
+    return [subprocess.run(k, input=(line + end).encode(), env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode for k, end in ends.items()]
+
+
 def push():
     """The hook as git runs it: an address that is not the Hub's, then one that is."""
     command = [x for x in config().splitlines() if x.startswith("hook.hf-guard.command ")][0].split(" ", 1)[1]
@@ -88,6 +99,14 @@ try:
     check("git's config is locked: uninstall says so", code != 0 and config() != "", (code, config()))
     run("uninstall")
     check("and works the next time", config() == "", config())
+    open(CONFIG, "w").close()
+    for place in ("plain", "with a space, it's"):
+        ENV["HF_GUARD_HOME"] = os.path.join(T, place, ".hf-guard")
+        out = subprocess.run([PROGRAM, "install"], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode()
+        line = [x for x in out.splitlines() if x.startswith("To remove it:")][0].split(":", 1)[1].strip()
+        check("install says how to go on, " + place, "Restart your terminals" in out and " doctor" in out, out)
+        codes = pasted(line)
+        check("its command works in three shells, " + place, codes == [0, 0, 0] and config() == "" and place not in v()[0], (line, codes, config(), v()))
 finally:
     if v()[0] is not None:
         winreg.DeleteValue(K, NAME)

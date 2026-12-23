@@ -23,8 +23,8 @@ ENV.update(HF_GUARD_TEST_VARIABLE=NAME, GIT_CONFIG_GLOBAL=CONFIG, HF_GUARD_HOME=
 NEW = {NAME: SITE}  # what a terminal opened after the install has
 
 
-def run(what, **more):
-    r = subprocess.run([PROGRAM, what], env=dict(ENV, **more), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
+def run(*what, **more):
+    r = subprocess.run([PROGRAM] + list(what), env=dict(ENV, **more), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=100)
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
@@ -37,12 +37,43 @@ def config(*args):
     subprocess.run(["git", "config", "--global"] + list(args), env=ENV, check=True)
 
 
-def broken(label, says, breaks, **more):
-    """After the break doctor names the problem and fails; after a new install all is well again."""
+def variable(value=None):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
+        if value is not None:
+            winreg.SetValueEx(k, NAME, 0, winreg.REG_SZ, value)
+        return winreg.QueryValueEx(k, NAME)[0]
+
+
+def state():
+    """All that doctor could change."""
+    out = {"variable": variable(), "config": open(CONFIG, "rb").read()}
+    for folder, _, names in os.walk(HOME):
+        out.update((os.path.join(folder, n), open(os.path.join(folder, n), "rb").read()) for n in names if n != "clean")
+    return out
+
+
+def lists():
+    return [open(os.path.join(HOME, n), "rb").read() for n in ("allow.txt", "deny.txt")]
+
+
+def broken(label, says, breaks):
+    """After the break doctor names the problem and changes nothing; with --fix all is well again."""
     breaks()
-    code, out = run("doctor", **dict(NEW, **more))
-    check(label, code == 1 and says in out, out)
-    run("install")
+    before = state()
+    code, out = run("doctor", **NEW)
+    check(label, code == 1 and says in out and "doctor --fix" in out and "Repairing" not in out, out)
+    check(label + ": only told", state() == before)
+    mine = lists()
+    code, out = run("doctor", "--fix", **NEW)
+    check(label + ": repaired", code == 0 and "Repairing" in out and "All is well" in out, out)
+    check(label + ": the lists stay", lists() == mine)
+
+
+def program(name, code):
+    """A small program that says what a test needs."""
+    source = os.path.join(T, "fake.rs")
+    write(source, code)
+    subprocess.run(["rustc", source, "-o", name], check=True)
 
 
 try:
@@ -54,19 +85,69 @@ try:
     check("a fresh install is well", code == 0 and "All is well" in out and out.count("a private path was refused") == 2, out)
     check("an empty deny.txt is only a hint", "\n--  deny.txt is empty" in out, out)
     check("the home folder is not shown", os.path.expanduser("~") not in out, out)
-    code, out = run("doctor")
-    check("an old terminal", code == 1 and "opened before the install" in out, out)
+    for how in ((), ("--fix",)):
+        code, out = run("doctor", *how)
+        check("an old terminal " + "".join(how), code == 1 and "opened before the install" in out and "open it again" in out, out)
+    before = state()
+    code, out = run("doctor", "--fix", **NEW)
+    check("nothing to repair", code == 0 and "Nothing to repair" in out and state() == before, out)
+    write(os.path.join(HOME, "allow.txt"), "# mine\n/data/public\n\n")
+    write(os.path.join(HOME, "deny.txt"), "zebra crossing")
+    config("user.name", "someone")
+    config("hook.other.command", "true")
+    config("hook.other.event", "pre-commit")
     broken("the program is deleted", "not in its place", lambda: os.remove(EXE))
     broken("another program there", "the installed program does not run", lambda: write(EXE, "x"))
     broken("a file for Python is changed", "missing or changed", lambda: write(os.path.join(SITE, "hf_guard.py"), "def patch(m): pass"))
     broken("that change lets uploads through, and it is seen", "was NOT refused", lambda: write(os.path.join(SITE, "hf_guard.py"), "def patch(m): pass"))
     broken("no hook", "not in git's global config", lambda: config("--unset", "hook.hf-guard.command"))
     broken("the hook of another copy", "another copy", lambda: config("hook.hf-guard.command", "x"))
-    broken("skipped for this terminal", "HF_GUARD_SKIP=1 is set", lambda: None, HF_GUARD_SKIP="1")
-    config("hook.hf-guard.enabled", "false")
-    code, out = run("doctor", **NEW)
-    check("the hook is switched off", code == 1 and "a push with a private path was NOT refused" in out, out)
-    config("--unset", "hook.hf-guard.enabled")
+    broken("the hook does something else", "hook was changed", lambda: config("hook.hf-guard.command", "echo '%s'" % EXE.replace("\\", "/").replace("'", "'\\''")))
+    broken("the hook is switched off", "switched off", lambda: config("hook.hf-guard.enabled", "false"))
+    broken("the hook is there twice", "not in git's global config", lambda: [config("--add", "hook.hf-guard." + k, "x") for k in ("command", "event")])
+    other, hides = os.path.join(T, "other"), os.path.join(T, "hides")
+    os.mkdir(other), os.mkdir(hides)
+    write(os.path.join(hides, "sitecustomize.py"), "")
+    broken("our folder is not in the variable", "does not name", lambda: variable(other + ";%USERPROFILE%\\mine"))
+    check("entries of others stay in the variable", variable() == ";".join((SITE, other, "%USERPROFILE%\\mine")), variable())
+    broken("another sitecustomize.py comes first", "hides that of hf-guard", lambda: variable(hides + ";" + SITE))
+    check("it comes second now", variable() == SITE + ";" + hides, variable())
+    text = open(CONFIG, encoding="utf-8").read()
+    check("git settings of others stay", all(x in text for x in ("name = someone", '[hook "other"]', "event = pre-commit")), text)
+
+    code, out = run("doctor", "--fix", **dict(NEW, HF_GUARD_SKIP="1"))
+    check("skipped for this terminal: only the user can change it", code == 1 and "HF_GUARD_SKIP=1 is set" in out and "unset HF_GUARD_SKIP" in out and "Nothing to repair" in out, out)
+    config("--unset", "hook.hf-guard.event")
+    write(CONFIG + ".lock", "")
+    code, out = run("doctor", "--fix", **NEW)
+    os.remove(CONFIG + ".lock")
+    check("git's config is locked: the repair says so", code == 1 and "the repair failed" in out and "could not lock" in out, out)
+    os.remove(EXE)
+    code, out = run("doctor", "--fix", **NEW)
+    check("two things at once", code == 0 and "2 problems" not in out and "All is well" in out, out)
+
+    os.mkdir(os.path.join(T, "old git"))
+    program(os.path.join(T, "old git", "git.exe"), """fn main() {
+        let a: Vec<String> = std::env::args().skip(1).collect();
+        if a == ["--version"] { println!("git version 2.40.0"); return; }
+        let s = std::process::Command::new(std::env::var("REAL_GIT").unwrap()).args(&a).status().unwrap();
+        std::process::exit(s.code().unwrap_or(1));
+    }""")
+    old = dict(NEW, REAL_GIT=os.path.join(GIT, "git.exe"), PATH=os.path.join(T, "old git") + ";" + ENV["PATH"])
+    code, out = run("doctor", "--fix", **old)
+    check("an old git: only the user can update it", code == 1 and "2.40.0 does not run hooks" in out and "winget upgrade" in out and "Nothing to repair" in out, out)
+
+    program(EXE, 'fn main() { println!("hf-guard 99.0.0"); }')
+    before = state()
+    code, out = run("doctor", "--fix", **NEW)
+    check("an old download does not replace a newer install", code == 1 and "this is an old copy" in out and state() == before, out)
+    os.remove(EXE)
+    run("install")
+    os.remove(os.path.join(HOME, "deny.txt"))
+    os.mkdir(os.path.join(HOME, "deny.txt"))
+    code, out = run("doctor", "--fix", **NEW)
+    check("a list that cannot be read is one problem, for the user", code == 1 and "lists cannot be read" in out and "\n1 problem." in out, out)
+    os.rmdir(os.path.join(HOME, "deny.txt"))
     for entry in ("C:\\", "/home/", "c:/Users"):
         write(os.path.join(HOME, "allow.txt"), entry)
         code, out = run("doctor", **NEW)

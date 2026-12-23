@@ -15,6 +15,63 @@ pub fn variable() -> String {
     std::env::var("HF_GUARD_TEST_VARIABLE").unwrap_or_else(|_| "PYTHONPATH".into())
 }
 
+/// All numbers in a text, to compare versions.
+pub fn numbers(text: &str) -> Vec<u32> {
+    Regex::new(r"\d+").unwrap().find_iter(text).filter_map(|x| x.as_str().parse().ok()).collect()
+}
+
+/// Older ones do not run hooks from the config.
+pub fn git_is_old(version: &str) -> bool {
+    numbers(version) < vec![2, 54]
+}
+
+pub const UPDATE_GIT: &str = if cfg!(windows) {
+    "update git to 2.54 or newer: winget upgrade --id Git.Git -e"
+} else if cfg!(target_os = "macos") {
+    "update git to 2.54 or newer: brew install git"
+} else {
+    "update git to 2.54 or newer, on Ubuntu:\n\
+     sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git"
+};
+
+/// A command to paste into any shell. With `hide` it does not show the name of the home folder.
+///
+/// On Windows a path with forward slashes runs in PowerShell, cmd and Git Bash. A quoted one does not run in PowerShell,
+/// and `~` not in cmd, so then PowerShell is called by its name: that works in all three.
+pub fn call(exe: &Path, what: &str, hide: bool) -> String {
+    let short = exe.strip_prefix(rules::user_home()).ok().filter(|_| hide);
+    let path = short.unwrap_or(exe).to_string_lossy().into_owned();
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path };
+    let safe = path.chars().all(|c| c.is_alphanumeric() || "/:._-~".contains(c));
+    let start = if short.is_some() { "~/" } else { "" };
+    if cfg!(windows) {
+        // Only cmd sets PROMPT.
+        if !safe || (short.is_some() && std::env::var_os("PROMPT").is_some()) {
+            return format!("powershell -NoProfile \"& '{start}{}' {what}\"", path.replace('\'', "''"));
+        }
+    } else if !safe {
+        return format!("{start}'{}' {what}", path.replace('\'', "'\\''"));
+    }
+    format!("{start}{path} {what}")
+}
+
+/// The line for the shell profile, and the usual file for it.
+#[cfg(not(windows))]
+pub fn profile_line(site: &Path) -> (String, &'static str) {
+    let folder = match site.strip_prefix(rules::user_home()) {
+        Ok(x) => format!("$HOME/{}", x.display()),
+        Err(_) => site.display().to_string(),
+    };
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let file = match shell.rsplit('/').next() {
+        Some("zsh") => "~/.zshrc",
+        Some("bash") if cfg!(target_os = "macos") => "~/.bash_profile",
+        Some("bash") => "~/.bashrc",
+        _ => "your shell profile",
+    };
+    (format!("export {}=\"{folder}${{PYTHONPATH:+:$PYTHONPATH}}\"", variable()), file)
+}
+
 /// This one, or one that was moved or deleted since.
 fn is_guard(folder: &str, site: &str) -> bool {
     let flat = |x: &str| x.replace('\\', "/").trim_end_matches('/').to_string();
@@ -92,15 +149,25 @@ fn set_variable(site: &str, uninstall: bool) -> Result<()> {
 
 #[cfg(not(windows))]
 fn set_variable(site: &str, uninstall: bool) -> Result<()> {
-    let line = format!("export {}=\"{site}${{PYTHONPATH:+:$PYTHONPATH}}\"", variable());
+    let (line, file) = profile_line(Path::new(site));
     let _ = new_value;
-    println!("{} your shell profile:\n  {line}", if uninstall { "Remove this line from" } else { "Add this line to" });
+    println!("{} {file}:\n  {line}\n", if uninstall { "Remove this line from" } else { "Add this line to" });
     Ok(())
 }
 
 fn git(args: &[&str]) -> Result<()> {
-    let ok = Command::new("git").args(args).status().map_err(|e| format!("git: {e}"))?.success();
-    if ok { Ok(()) } else { Err(format!("git {}: failed", args.join(" "))) }
+    let out = Command::new("git").args(args).output().map_err(|e| format!("git: {e}"))?;
+    let why = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(()) } else { Err(format!("git {}: {}", args[0], why.trim())) }
+}
+
+/// Git adds the arguments at the end. With the program gone, pushes everywhere must still work.
+pub fn hook_command(exe: &Path) -> String {
+    let exe = exe.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+    format!(
+        "test ! -f '{exe}' && echo 'hf-guard: its program is gone, nothing is checked. To remove the hook: \
+         git config --global --remove-section hook.hf-guard' >&2 || '{exe}' pre-push"
+    )
 }
 
 fn set_git_hook(exe: &Path, uninstall: bool) -> Result<()> {
@@ -115,65 +182,79 @@ fn set_git_hook(exe: &Path, uninstall: bool) -> Result<()> {
         }
         return Ok(());
     }
-    let exe = exe.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-    // Git adds the arguments at the end. With the program gone, pushes everywhere must still work.
-    let command = format!(
-        "test ! -f '{exe}' && echo 'hf-guard: its program is gone, nothing is checked. To remove the hook: \
-         git config --global --remove-section hook.hf-guard' >&2 || '{exe}' pre-push"
-    );
     // With an event but no command, git refuses to work at all: the command goes first.
-    git(&["config", "--global", "hook.hf-guard.command", &command])?;
-    git(&["config", "--global", "hook.hf-guard.event", "pre-push"])
+    git(&["config", "--global", "--replace-all", "hook.hf-guard.command", &hook_command(exe)])?;
+    git(&["config", "--global", "--replace-all", "hook.hf-guard.event", "pre-push"])?;
+    // It may have been switched off. Where it was not, git has nothing to remove and says so with its exit code.
+    let _ = Command::new("git").args(["config", "--global", "--unset-all", "hook.hf-guard.enabled"]).status();
+    Ok(())
+}
+
+fn put_files(home: &Path) -> Result<()> {
+    let (exe, site) = (home.join(EXE), home.join("site"));
+    let fail = |e: std::io::Error| format!("{}: {e}", home.display());
+    std::fs::create_dir_all(&site).map_err(fail)?;
+    for (name, text) in FILES {
+        std::fs::write(site.join(name), text).map_err(fail)?;
+    }
+    let me = std::env::current_exe().map_err(fail)?;
+    if me.canonicalize().ok() != exe.canonicalize().ok() {
+        // A program that runs cannot be overwritten, but it can be moved aside.
+        // Older ones go as soon as nothing runs them.
+        let olds: Vec<PathBuf> = (1..100).map(|k| home.join(format!("hf-guard.old{k}"))).collect();
+        olds.iter().for_each(|x| drop(std::fs::remove_file(x)));
+        let old = olds.into_iter().find(|x| !x.exists()).ok_or("too many old copies are still running")?;
+        if exe.exists() {
+            std::fs::rename(&exe, &old).map_err(fail)?;
+        }
+        std::fs::copy(&me, &exe).map_err(fail)?;
+        let _ = std::fs::remove_file(&old);
+    }
+    rules::create_lists().map_err(fail)
+}
+
+/// Puts back all that is ours, for `doctor --fix`: each part, even if another one fails. Returns what went wrong.
+pub fn repair(home: &Path) -> Vec<String> {
+    let mut done = vec![put_files(home)];
+    if Command::new("git").arg("--version").output().is_ok() {
+        done.push(set_git_hook(&home.join(EXE), false));
+    }
+    // Elsewhere the variable is a line in the shell profile, and that file is the user's.
+    if cfg!(windows) {
+        done.push(set_variable(&home.join("site").to_string_lossy(), false));
+    }
+    done.into_iter().filter_map(|x| x.err()).collect()
 }
 
 /// The program and its two Python files move into ~/.hf-guard, so the download can be deleted.
 pub fn install(uninstall: bool) -> Result<()> {
     let home = std::path::absolute(rules::home()).map_err(|e| e.to_string())?;
     let (exe, site): (PathBuf, PathBuf) = (home.join(EXE), home.join("site"));
-    let fail = |e: std::io::Error| format!("{}: {e}", home.display());
     if !uninstall {
-        std::fs::create_dir_all(&site).map_err(fail)?;
-        for (name, text) in FILES {
-            std::fs::write(site.join(name), text).map_err(fail)?;
-        }
-        let me = std::env::current_exe().map_err(fail)?;
-        if me.canonicalize().ok() != exe.canonicalize().ok() {
-            // A program that runs cannot be overwritten, but it can be moved aside.
-            // Older ones go as soon as nothing runs them.
-            let olds: Vec<PathBuf> = (1..100).map(|k| home.join(format!("hf-guard.old{k}"))).collect();
-            olds.iter().for_each(|x| drop(std::fs::remove_file(x)));
-            let old = olds.into_iter().find(|x| !x.exists()).ok_or("too many old copies are still running")?;
-            if exe.exists() {
-                std::fs::rename(&exe, &old).map_err(fail)?;
-            }
-            std::fs::copy(&me, &exe).map_err(fail)?;
-            let _ = std::fs::remove_file(&old);
-        }
-        rules::create_lists().map_err(fail)?;
+        put_files(&home)?;
     }
     set_git_hook(&exe, uninstall)?;
     set_variable(&site.to_string_lossy(), uninstall)?;
-    if home.is_dir() {
-        println!("Your lists{}: {}", if uninstall { " stay in" } else { "" }, home.display());
-    }
     if uninstall {
         let _ = std::fs::remove_dir_all(&site);
         let _ = std::fs::remove_file(home.join("clean"));
         (1..100).for_each(|k| drop(std::fs::remove_file(home.join(format!("hf-guard.old{k}")))));
-        if std::fs::remove_file(&exe).is_err() && exe.exists() {
-            println!("Delete {} yourself: it is running now.", exe.display());
+        let running = std::fs::remove_file(&exe).is_err() && exe.exists();
+        println!("hf-guard is off. Restart your terminals and editor.");
+        if home.is_dir() {
+            let left = if running { "Your lists and this program, which is running now," } else { "Your lists" };
+            println!("{left} stay in {}\nDelete that folder if you do not need them.", home.display());
         }
+        return Ok(());
     }
+    println!("hf-guard {} is on. Restart your terminals and editor.\n", env!("CARGO_PKG_VERSION"));
     let out = Command::new("git").arg("--version").output().map_err(|e| format!("git: {e}"))?;
-    let out = String::from_utf8_lossy(&out.stdout).into_owned();
-    let v: Vec<u32> =
-        Regex::new(r"\d+").unwrap().find_iter(&out).take(2).filter_map(|x| x.as_str().parse().ok()).collect();
-    if !uninstall && v < vec![2, 54] {
-        println!("{} may ignore hooks in its config: `git push` may go unchecked. Update to 2.54.", out.trim());
+    let version = String::from_utf8_lossy(&out.stdout).into_owned();
+    if git_is_old(&version) {
+        println!("{} does not check `git push`: {UPDATE_GIT}\n", version.trim());
     }
-    println!("hf-guard is {}. Restart your terminals and editor.", if uninstall { "off" } else { "on" });
-    if !uninstall {
-        println!("Is it working? Ask it in a new terminal: {} doctor", exe.display());
-    }
+    println!("Something does not work?  {}", call(&exe, "doctor", false));
+    println!("To remove it:             {}", call(&exe, "uninstall", false));
+    println!("Your lists:               {}", home.display());
     Ok(())
 }

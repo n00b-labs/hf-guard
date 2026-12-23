@@ -2,7 +2,9 @@
 //!
 //! The tries use an invented path and stay on this machine: uploads go to a closed local port, pushes to a temporary
 //! folder. The answer names no entry of the user's lists, so it can be pasted into a bug report.
-use crate::install::{EXE, FILES, on_path_of_new_programs, variable};
+//!
+//! Every problem comes with the next step. With --fix the ones in hf-guard's own things are repaired first.
+use crate::install::{self, EXE, FILES, UPDATE_GIT, call, git_is_old, hook_command, on_path_of_new_programs, variable};
 use crate::rules::{self, Rules, rx};
 use regex::Regex;
 use std::ffi::OsString;
@@ -11,11 +13,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const REINSTALL: &str = "run: hf-guard install";
+const REPORT: &str = "please report it: https://github.com/m-bo-one/hf-guard/issues";
 
 #[derive(Default)]
 struct Report {
     problems: usize,
+    /// Some of them are in what hf-guard owns: --fix repairs these.
+    ours: bool,
+    /// Before a repair only problems are shown.
+    before: bool,
+    /// After a repair the advice to repair helps nobody.
+    after: bool,
+    /// Without readable lists every upload is refused, which is no other problem.
+    no_lists: bool,
 }
 
 impl Report {
@@ -26,15 +36,36 @@ impl Report {
         println!("{mark:<4}{}", text.trim_end().replace('\n', "\n      "));
     }
     fn ok(&self, text: &str) {
-        self.say("ok", text);
+        if !self.before {
+            self.say("ok", text);
+        }
     }
     fn note(&self, text: &str) {
-        self.say("--", text);
+        if !self.before {
+            self.say("--", text);
+        }
     }
-    fn bad(&mut self, text: &str, fix: &str) {
+    /// What is wrong, and what the user does about it.
+    fn bad(&mut self, text: &str, step: &str) {
         self.problems += 1;
-        self.say("!!", &format!("{text}\n{fix}"));
+        self.say("!!", &format!("{text}\n{step}"));
     }
+    /// The same for what --fix repairs.
+    fn ours(&mut self, text: &str) {
+        self.ours = true;
+        if self.before {
+            self.bad(text, "");
+        } else if self.after {
+            self.bad(text, &format!("the repair did not help; {REPORT}"));
+        } else {
+            self.bad(text, &format!("run: {}", me("doctor --fix")));
+        }
+    }
+}
+
+/// The program that runs now: the installed one may be missing.
+fn me(what: &str) -> String {
+    call(&std::env::current_exe().unwrap_or_else(|_| rules::home().join(EXE)), what, true)
 }
 
 /// (it went well, stdout, stderr). A program that hangs is stopped.
@@ -79,61 +110,95 @@ fn sample() -> String {
     ["", "home", "hf-guard-doctor", "runs"].join("/")
 }
 
-pub fn doctor() -> Result<bool, String> {
-    let mut r = Report::default();
+pub fn doctor(fix: bool) -> Result<bool, String> {
     let home = std::path::absolute(rules::home()).map_err(|e| e.to_string())?;
-    let site = home.join("site");
+    let exe = home.join(EXE);
     println!("hf-guard {} on {}\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
-    program(&mut r, &home.join(EXE), &site);
-    lists(&mut r);
-    git(&mut r, &home.join(EXE));
-    python(&mut r, &site);
-    if std::env::var("HF_GUARD_SKIP").is_ok_and(|x| x == "1") {
-        r.bad(
-            "HF_GUARD_SKIP=1 is set here: nothing is checked",
-            "remove it from this terminal, your shell profile or the user variables",
-        );
+    let mut r = Report { before: fix, ..Report::default() };
+    // An old download must not judge a newer install, nor put itself in its place.
+    if let Ok((true, out, _)) = run(Command::new(&exe).arg("--version"), "", 20)
+        && install::numbers(&out) > install::numbers(env!("CARGO_PKG_VERSION"))
+    {
+        let step = format!("ask that one: {}", call(&exe, if fix { "doctor --fix" } else { "doctor" }, true));
+        r.bad(&format!("this is an old copy, installed is {}", out.trim()), &step);
+        return Ok(false);
     }
-    println!(
-        "\n{}",
-        match r.problems {
-            0 => "All is well.".into(),
-            1 => "1 problem.".into(),
-            n => format!("{n} problems."),
+    check(&mut r, &home);
+    let mut failed = vec![];
+    if fix && r.ours {
+        println!("\nRepairing.");
+        failed = install::repair(&home);
+        println!("Checking again.\n");
+        r = Report { after: failed.is_empty(), ..Report::default() };
+        for e in &failed {
+            r.bad(
+                &format!("the repair failed: {e}"),
+                "solve what it says, or close the program that holds the file, then try again",
+            );
         }
-    );
+        check(&mut r, &home);
+    } else if fix {
+        println!("{}Nothing to repair.", if r.problems > 0 { "\n" } else { "" });
+    }
+    let count = match r.problems {
+        0 => "All is well.".into(),
+        1 => "1 problem.".into(),
+        n => format!("{n} problems."),
+    };
+    let again = if !failed.is_empty() { "doctor --fix" } else { "doctor" };
+    let again = if r.problems > 0 { format!(" Then check again: {}", me(again)) } else { String::new() };
+    println!("\n{count}{again}");
     Ok(r.problems == 0)
+}
+
+fn check(r: &mut Report, home: &Path) {
+    let (exe, site) = (home.join(EXE), home.join("site"));
+    program(r, &exe, &site);
+    lists(r, home);
+    git(r, &exe);
+    python(r, &site);
+    if std::env::var("HF_GUARD_SKIP").is_ok_and(|x| x == "1") {
+        let step = if cfg!(windows) {
+            "remove it: Remove-Item Env:HF_GUARD_SKIP in PowerShell, set HF_GUARD_SKIP= in cmd, unset HF_GUARD_SKIP in \
+             Git Bash\nif a new terminal has it again, delete it from the user variables of Windows"
+        } else {
+            "run: unset HF_GUARD_SKIP\nif a new terminal has it again, remove it from your shell profile"
+        };
+        r.bad("HF_GUARD_SKIP=1 is set here: nothing is checked", step);
+    }
 }
 
 fn program(r: &mut Report, exe: &Path, site: &Path) {
     if !exe.is_file() {
-        r.bad(&format!("the program is not in its place: {}", exe.display()), REINSTALL);
+        r.ours(&format!("the program is not in its place: {}", exe.display()));
     } else {
         let mine = format!("hf-guard {}", env!("CARGO_PKG_VERSION"));
         match run(Command::new(exe).arg("--version"), "", 20) {
             Ok((true, out, _)) if out.trim() == mine => r.ok(&format!("program: {}", exe.display())),
-            Ok((true, out, _)) => r.bad(&format!("installed is {}, this one is {mine}", out.trim()), REINSTALL),
-            Ok((_, _, err)) => r.bad(&format!("the installed program does not run: {}", last_line(&err)), REINSTALL),
-            Err(e) => r.bad(
-                &format!("the installed program does not run: {e}"),
-                "an antivirus may block it; allow it, or run: hf-guard install",
-            ),
+            Ok((true, out, _)) => r.ours(&format!("installed is {}, this one is {mine}", out.trim())),
+            Ok((_, _, err)) => r.ours(&format!("the installed program does not run: {}", last_line(&err))),
+            Err(e) => r.ours(&format!(
+                "the installed program does not run: {e}\nif an antivirus blocks it, allow it there first"
+            )),
         }
     }
     let changed =
         |(name, text): &&(&str, &str)| std::fs::read(site.join(name)).ok().as_deref() != Some(text.as_bytes());
     match FILES.iter().find(changed) {
-        Some((name, _)) => r.bad(&format!("missing or changed: {}", site.join(name).display()), REINSTALL),
+        Some((name, _)) => r.ours(&format!("missing or changed: {}", site.join(name).display())),
         None => r.ok("files for Python"),
     }
 }
 
-fn lists(r: &mut Report) {
+fn lists(r: &mut Report, home: &Path) {
     let rules = match Rules::load() {
         Ok(x) => x,
         Err(e) => {
-            let text = format!("your lists cannot be read: {e}");
-            return r.bad(&text, "until then every upload is refused; look at allow.txt and deny.txt in ~/.hf-guard");
+            r.no_lists = true;
+            return r.bad(
+                &format!("your lists cannot be read, so every upload is refused: {e}"),
+                &format!("make allow.txt and deny.txt in {} plain files that you may read", home.display()),
+            );
         }
     };
     // Such an entry lets every path through.
@@ -141,7 +206,7 @@ fn lists(r: &mut Report) {
     if rules.allow.iter().any(|x| wide.is_match(x)) {
         r.bad(
             "allow.txt has an entry as wide as a whole drive or all home folders",
-            "name the one folder that may be public",
+            &format!("open {} and name only the folder that may be public", home.join("allow.txt").display()),
         );
     }
     let deny = rules.deny.iter().filter(|x| x.what == "denied word").count();
@@ -155,27 +220,40 @@ fn git(r: &mut Report, exe: &Path) {
     let Ok((true, version, _)) = run(Command::new("git").arg("--version"), "", 20) else {
         return r.note("git is not installed: only uploads from Python are checked");
     };
-    let v: Vec<u32> = rx!(Regex, r"\d+").find_iter(&version).take(2).filter_map(|x| x.as_str().parse().ok()).collect();
-    if v < vec![2, 54] {
-        return r.bad(
-            &format!("{} does not run hooks from its config: pushes are not checked", version.trim()),
-            "update git to 2.54 or newer",
-        );
+    let old = git_is_old(&version);
+    if old {
+        let text = format!("{} does not run hooks from its config: pushes are not checked", version.trim());
+        r.bad(&text, UPDATE_GIT);
     }
     let get = |key: &str| {
         run(Command::new("git").args(["config", "--global", "--get", key]), "", 20).map_or(String::new(), |x| x.1)
     };
     let command = get("hook.hf-guard.command");
     if command.trim().is_empty() || get("hook.hf-guard.event").trim() != "pre-push" {
-        return r.bad("the hook is not in git's global config: pushes are not checked", REINSTALL);
+        return r.ours("the hook is not in git's global config: pushes are not checked");
     }
-    if !command.contains(&exe.to_string_lossy().replace('\\', "/").replace('\'', "'\\''")) {
-        return r.bad("git's hook names another copy of hf-guard", REINSTALL);
+    if command.trim() != hook_command(exe) {
+        return r.ours("git's hook was changed, or it is that of another copy of hf-guard");
+    }
+    let enabled =
+        run(Command::new("git").args(["config", "--global", "--type=bool", "--get", "hook.hf-guard.enabled"]), "", 20);
+    if enabled.is_ok_and(|x| x.1.trim() == "false") {
+        return r.ours("git's hook is switched off: pushes are not checked");
+    }
+    if old || r.no_lists {
+        return;
     }
     match try_push() {
         Ok(None) => r.ok(&format!("git push: a private path was refused, a clean push passed ({})", version.trim())),
-        Ok(Some(text)) => r.bad(&text, "look for hook.hf-guard.enabled in `git config --show-origin --get-regexp hook`, then run: hf-guard install"),
-        Err(e) => r.bad(&format!("the push could not be tried: {e}"), "the settings look right; try it by hand"),
+        Ok(Some(text)) => r.bad(
+            &text,
+            "hf-guard's own settings are right; look for others that change hooks:\n\
+             git config --show-origin --get-regexp hook",
+        ),
+        Err(e) => r.bad(
+            &format!("the push could not be tried: {e}"),
+            &format!("hf-guard's own settings are right; solve what git says here, or {REPORT}"),
+        ),
     }
 }
 
@@ -264,21 +342,38 @@ fn pythons() -> Vec<PathBuf> {
 fn python(r: &mut Report, site: &Path) {
     let name = variable();
     let flat = |x: &Path| x.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
-    let has = |value: &OsString| std::env::split_paths(value).any(|x| flat(&x) == flat(site));
-    let here = std::env::var_os(&name).is_some_and(|x| has(&x));
-    match on_path_of_new_programs() {
-        Some(value) if !has(&value.clone().into()) => r.bad(
-            &format!("the user variable {name} does not name {}: uploads from Python are not checked", site.display()),
-            REINSTALL,
-        ),
-        Some(_) if !here => r.bad(
-            "this terminal was opened before the install: uploads from Python in it are not checked",
+    // Python runs only the first sitecustomize.py it finds. Ours runs the next one too.
+    let wrong = |value: OsString| {
+        for folder in std::env::split_paths(&value).filter(|x| !x.as_os_str().is_empty()) {
+            if flat(&folder) == flat(site) {
+                return None;
+            }
+            if folder.join("sitecustomize.py").is_file() {
+                return Some(format!(
+                    "names {} first, and its sitecustomize.py hides that of hf-guard",
+                    folder.display()
+                ));
+            }
+        }
+        Some(format!("does not name {}", site.display()))
+    };
+    let here = wrong(std::env::var_os(&name).unwrap_or_default());
+    match (on_path_of_new_programs().map(|x| wrong(x.into())), here) {
+        (Some(Some(text)), _) | (None, Some(text)) if cfg!(windows) => {
+            r.ours(&format!("the user variable {name} {text}: uploads from Python are not checked"));
+        }
+        (Some(None), Some(_)) => r.bad(
+            "this terminal was opened before the install or repair: uploads from Python in it are not checked",
             "close it, or the whole editor it belongs to, and open it again",
         ),
-        None if !here => r.bad(
-            &format!("{name} does not name {}: uploads from Python are not checked", site.display()),
-            "run `hf-guard install`, add the line it prints to your shell profile and open a new terminal",
-        ),
+        #[cfg(not(windows))]
+        (None, Some(text)) => {
+            let (line, file) = install::profile_line(site);
+            r.bad(
+                &format!("{name} {text}: uploads from Python are not checked"),
+                &format!("add this line at the end of {file}, unless it is there, and open a new terminal:\n{line}"),
+            );
+        }
         _ => r.ok(&format!("{name} is set")),
     }
     let try_one = |path: PathBuf| {
@@ -287,6 +382,7 @@ fn python(r: &mut Report, site: &Path) {
             .env(&name, site)
             .env("PYTHONPATH", site)
             .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("HF_GUARD_SAMPLE", sample());
         // Should the guard fail, this must still reach nobody.
         c.env("HF_HUB_OFFLINE", "1").env("NO_PROXY", "*").env("no_proxy", "*").env_remove("HF_GUARD_SKIP");
@@ -330,16 +426,20 @@ fn python(r: &mut Report, site: &Path) {
             };
             r.bad(
                 &format!("{label}\nuploads from it are not checked: {other}"),
-                "it may be an embedded Python with a ._pth file; use another one for uploads",
+                "if a ._pth file lies beside it, rename that file; else upload with another Python",
             );
         } else if x["hub"].is_null() {
             r.ok(&format!("{label}, huggingface_hub is not installed in it"));
         } else if get("error") == "HfGuardError" && get("text").contains("would publish") {
             r.ok(&format!("{label}, huggingface_hub {}: a private path was refused", get("hub")));
+        } else if r.no_lists {
+            r.note(&format!("{label}: not tried without your lists"));
         } else if get("error") == "HfGuardError" {
+            r.ours(&format!("{label}, huggingface_hub {}: every upload is refused\n{}", get("hub"), get("text")));
+        } else if get("hub") == "broken" {
             r.bad(
-                &format!("{label}, huggingface_hub {}: every upload is refused\n{}", get("hub"), get("text")),
-                REINSTALL,
+                &format!("{label}\nits huggingface_hub cannot be imported: {}", last_line(&get("text"))),
+                "install huggingface_hub again in this Python",
             );
         } else {
             let text = format!(
@@ -348,7 +448,8 @@ fn python(r: &mut Report, site: &Path) {
                 get("error"),
                 last_line(&get("text"))
             );
-            r.bad(&text, "please report it: https://github.com/m-bo-one/hf-guard/issues");
+            // With other files in place of ours that is no wonder.
+            if r.ours { r.ours(&text) } else { r.bad(&text, REPORT) }
         }
     }
     if seen.is_empty() {

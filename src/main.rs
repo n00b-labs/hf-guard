@@ -19,7 +19,8 @@ const HELP: &str = "hf-guard refuses to publish this machine's paths, secrets an
 
   hf-guard install         turn it on for this user
   hf-guard uninstall       turn it off
-  hf-guard doctor          is it set up right, and does it really refuse?
+  hf-guard doctor          is it set up right, and does it really refuse? If not, what to do
+  hf-guard doctor --fix    the same, and repair what hf-guard can repair itself
   hf-guard scan PATH...    check files or folders yourself
 
 HF_GUARD_SKIP=1 lets one upload run through.";
@@ -140,7 +141,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::FAILURE);
         }
         ["check"] => return check().map(|_| ExitCode::SUCCESS),
-        ["doctor"] => return doctor::doctor().map(|ok| if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }),
+        ["doctor", more @ ..] if matches!(more, [] | ["--fix"]) => {
+            return doctor::doctor(!more.is_empty()).map(|ok| if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
         ["install"] => return install::install(false).map(|_| ExitCode::SUCCESS),
         ["uninstall"] => return install::install(true).map(|_| ExitCode::SUCCESS),
         ["--version"] => {
