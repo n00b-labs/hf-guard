@@ -39,6 +39,7 @@ const PLACEHOLDERS: &[&str] = &[
     "guest",
     "me",
     "test",
+    "all",
     "all users",
     "user",
     "username",
@@ -59,8 +60,18 @@ const PLACEHOLDERS: &[&str] = &[
     "default",
     "shared",
 ];
-const SYSTEM_DIRS: &[&str] =
-    &["windows", "program files", "program files (x86)", "programdata", "path", "your", "foo", "example"];
+const SYSTEM_DIRS: &[&str] = &[
+    "windows",
+    "program files",
+    "program files (x86)",
+    "progra~1",
+    "progra~2",
+    "programdata",
+    "path",
+    "your",
+    "foo",
+    "example",
+];
 
 pub struct Rules {
     pub allow: Vec<String>,
@@ -342,28 +353,29 @@ enum End {
 }
 
 /// (literals of which one must be present, pattern, what may follow). The literals are looked up first, all at once.
+/// Every repetition has an end: text made to match again and again would take hours.
 static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
     use End::*;
     let table: &[(&'static [&'static str], &'static str, End)] = &[
         (&["hf_"], r"hf_[A-Za-z0-9]{34,40}", Word),
         (&["api_org_"], r"api_org_[A-Za-z0-9]{34}", Word),
-        (&["sk-"], r"sk-[A-Za-z0-9_-]{32,}", Any),
+        (&["sk-"], r"sk-[A-Za-z0-9_-]{32,256}", Any),
         (&["AIza"], r"AIza[0-9A-Za-z_-]{35}", Any),
-        (&["GOCSPX-"], r"GOCSPX-[\w-]{28}", Any),
-        (&["xai-"], r"xai-[A-Za-z0-9]{32,}", Any),
-        (&["gsk_"], r"gsk_[A-Za-z0-9]{40,}", Any),
+        (&["GOCSPX-"], r"GOCSPX-[A-Za-z0-9_-]{28}", Any),
+        (&["xai-"], r"xai-[A-Za-z0-9]{32,256}", Any),
+        (&["gsk_"], r"gsk_[A-Za-z0-9]{40,256}", Any),
         (&["r8_"], r"r8_[A-Za-z0-9]{37}", Word),
         (&["ghp_", "gho_", "ghs_", "ghu_", "ghr_"], r"gh[pousr]_[A-Za-z0-9]{36}", Any),
-        (&["github_pat_"], r"github_pat_[A-Za-z0-9_]{22,}", Any),
-        (&["glpat-"], r"glpat-[\w-]{20,}", Any),
+        (&["github_pat_"], r"github_pat_[A-Za-z0-9_]{22,256}", Any),
+        (&["glpat-"], r"glpat-[A-Za-z0-9_-]{20,256}", Any),
         (&["npm_"], r"npm_[A-Za-z0-9]{36}", Word),
-        (&["pypi-AgE"], r"pypi-AgE[\w-]{50,}", Any),
-        (&["xox"], r"xox[abprs]-[A-Za-z0-9-]{10,}", Any),
-        (&["hooks.slack.com"], r"hooks\.slack\.com/services/T\w{8,}/B\w{8,}/\w{20,}", Any),
+        (&["pypi-AgE"], r"pypi-AgE[A-Za-z0-9_-]{50,256}", Any),
+        (&["xox"], r"xox[abprs]-[A-Za-z0-9-]{10,256}", Any),
+        (&["hooks.slack.com"], r"hooks\.slack\.com/services/T[A-Z0-9]{8,64}/B[A-Z0-9]{8,64}/[A-Za-z0-9]{20,64}", Any),
         (&["AKIA", "ASIA"], r"A[KS]IA[0-9A-Z]{16}", Word),
-        (&["k_live_"], r"[sr]k_live_[A-Za-z0-9]{24,}", Any),
-        (&["SG."], r"SG\.[\w-]{22}\.[\w-]{43}", Any),
-        (&[":AA"], r"[0-9]{8,10}:AA[\w-]{33}", WordDash),
+        (&["k_live_"], r"[sr]k_live_[A-Za-z0-9]{24,256}", Any),
+        (&["SG."], r"SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}", Any),
+        (&[":AA"], r"[0-9]{8,10}:AA[A-Za-z0-9_-]{33}", WordDash),
         // The next ones have no shape of their own: the name beside them decides.
         (
             &["ANDB_API", "andb_api", "andb.login"],
@@ -380,7 +392,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             r#"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s"',]|\\[nr]|[\w-]+: [^\n\\]*(?:\n|\\[nr]))*[A-Za-z0-9+/=]{40}"#,
             Any,
         ),
-        (&["://"], r#"://([^\s:/@"'<>{}$]{1,64}:([^\s@/"'<>{}$]{3,128})@[\w.-]+)"#, Password),
+        (&["://"], r#"://([^\s:/@"'<>{}$]{1,64}:([^\s@/"'<>{}$]{3,128})@[\w.-][A-Za-z0-9._-]{0,252})"#, Password),
     ];
     table
         .iter()
@@ -399,13 +411,18 @@ struct Hints {
     /// Bit of the key or host each literal belongs to.
     bits: Vec<u32>,
 }
-static TEXT_HINTS: LazyLock<Hints> = LazyLock::new(|| Hints::new(KEYS.len()));
-static RAW_HINTS: LazyLock<Hints> = LazyLock::new(|| Hints::new(1));
+static TEXT_HINTS: LazyLock<Hints> = LazyLock::new(|| Hints::new(|_| true));
+/// In binary data only keys with a shape of their own.
+static RAW_HINTS: LazyLock<Hints> = LazyLock::new(|| {
+    Hints::new(|key| {
+        key.end != End::Password && !key.hints[0].starts_with("KAGGLE") && !key.hints[0].starts_with("ANDB")
+    })
+});
 
 impl Hints {
-    fn new(keys: usize) -> Hints {
+    fn new(some: impl Fn(&Key) -> bool) -> Hints {
         let mut all = vec![];
-        for (k, key) in KEYS.iter().enumerate().take(keys) {
+        for (k, key) in KEYS.iter().enumerate().filter(|x| some(x.1)) {
             all.extend(key.hints.iter().map(|h| (*h, 1 << k)));
         }
         all.extend(HOSTS.iter().enumerate().map(|(k, h)| (h.0, 1 << (29 + k))));
@@ -447,7 +464,10 @@ pub fn find(r: &Rules, h: &[u8], how: How, out: &mut Out) -> bool {
     }
     if !r.deny.is_empty() {
         let more = match std::str::from_utf8(h) {
-            Ok(text) if !how.binary => own::find(&own::lower(text), &r.deny, out),
+            Ok(text) if !how.binary => {
+                let mut place = own::Unlower::new(text);
+                own::find(&own::lower(text), &r.deny, &mut |i, what, excerpt| out(place.of(i), what, excerpt))
+            }
             _ => own::find_binary(h, &r.deny, out),
         };
         if !more {
@@ -491,9 +511,13 @@ fn find_key(r: &Rules, h: &[u8], key: &Key, binary: bool, out: &mut Out) -> bool
             End::WordDash => !next.is_some_and(|c| is_word(c) || c == '-'),
             End::Password => !rx!(Bytes, r"^(?:password|pass|passwd|pwd|secret|token|x+|\*+)$").is_match(&h[password]),
         };
-        let front = binary || !before(h, m.start, binary).is_some_and(|c| c.is_ascii() && is_word(c));
-        if good && front && !r.is_allowed(&String::from_utf8_lossy(&h[m.clone()])) {
-            if !out(m.start, "key", "something shaped like a live key or password (not shown)".into()) {
+        // In weights a length byte may stand in front of a token of the Hub, the one key that is always looked for.
+        let front = (binary && key.hints[0] == "hf_")
+            || !before(h, m.start, binary).is_some_and(|c| c.is_ascii() && is_word(c));
+        let mark = || format!("key:{}", &crate::scan::sha(&h[m.clone()])[..16]);
+        if good && front && !r.is_allowed(&String::from_utf8_lossy(&h[m.clone()])) && !r.is_allowed(&mark()) {
+            let what = format!("shaped like a live key or password, not shown; its mark for allow.txt is {}", mark());
+            if !out(m.start, "key", what) {
                 return false;
             }
             at = m.end;

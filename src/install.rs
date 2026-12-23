@@ -44,7 +44,15 @@ fn set_variable(site: &str, uninstall: bool) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), REG_SZ),
         Err(e) => return Err(fail(e)),
     };
-    let value = new_value(&old, site, uninstall);
+    // A value of the user hides that of the whole machine, so a new one repeats it.
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+        .and_then(|x| x.get_value::<String, _>(variable()))
+        .unwrap_or_default();
+    let mut value = new_value(if old.is_empty() { &machine } else { &old }, site, uninstall);
+    if uninstall && value == machine {
+        value.clear();
+    }
     if !value.is_empty() {
         let bytes: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
         key.set_raw_value(variable(), &RegValue { bytes: bytes.into(), vtype: kind }).map_err(fail)?;
@@ -89,16 +97,21 @@ fn set_git_hook(exe: &Path, uninstall: bool) -> Result<()> {
             .args(["config", "--global", "--remove-section", "hook.hf-guard"])
             .stderr(Stdio::null())
             .status();
+        let left = Command::new("git").args(["config", "--global", "--get", "hook.hf-guard.command"]).output();
+        if left.is_ok_and(|x| x.status.success()) {
+            return Err("git's hook could not be removed: its global config may be locked. Try again.".into());
+        }
         return Ok(());
     }
     let exe = exe.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-    git(&["config", "--global", "hook.hf-guard.event", "pre-push"])?;
     // Git adds the arguments at the end. With the program gone, pushes everywhere must still work.
     let command = format!(
         "test ! -f '{exe}' && echo 'hf-guard: its program is gone, nothing is checked. To remove the hook: \
          git config --global --remove-section hook.hf-guard' >&2 || '{exe}' pre-push"
     );
-    git(&["config", "--global", "hook.hf-guard.command", &command])
+    // With an event but no command, git refuses to work at all: the command goes first.
+    git(&["config", "--global", "hook.hf-guard.command", &command])?;
+    git(&["config", "--global", "hook.hf-guard.event", "pre-push"])
 }
 
 /// The program and its two Python files move into ~/.hf-guard, so the download can be deleted.
@@ -114,8 +127,10 @@ pub fn install(uninstall: bool) -> Result<()> {
         let me = std::env::current_exe().map_err(fail)?;
         if me.canonicalize().ok() != exe.canonicalize().ok() {
             // A program that runs cannot be overwritten, but it can be moved aside.
-            let old = home.join("hf-guard.old");
-            let _ = std::fs::remove_file(&old);
+            // Older ones go as soon as nothing runs them.
+            let olds: Vec<PathBuf> = (1..100).map(|k| home.join(format!("hf-guard.old{k}"))).collect();
+            olds.iter().for_each(|x| drop(std::fs::remove_file(x)));
+            let old = olds.into_iter().find(|x| !x.exists()).ok_or("too many old copies are still running")?;
             if exe.exists() {
                 std::fs::rename(&exe, &old).map_err(fail)?;
             }
@@ -132,6 +147,7 @@ pub fn install(uninstall: bool) -> Result<()> {
     if uninstall {
         let _ = std::fs::remove_dir_all(&site);
         let _ = std::fs::remove_file(home.join("clean"));
+        (1..100).for_each(|k| drop(std::fs::remove_file(home.join(format!("hf-guard.old{k}")))));
         if std::fs::remove_file(&exe).is_err() && exe.exists() {
             println!("Delete {} yourself: it is running now.", exe.display());
         }

@@ -89,6 +89,38 @@ t(
     True,
 )
 t("ignored dirty file", lambda: api.upload_folder(folder_path="dirty", repo_id="a/b", ignore_patterns="*.json"), False)
+
+
+class Gone(io.BytesIO):
+    """A file on a drive that goes away: its size is known, its content is not."""
+
+    armed = False
+
+    def seek(self, to, whence=0):
+        self.armed = self.armed or whence == 2
+        return super().seek(to, whence)
+
+    def read(self, *a):
+        if self.armed:
+            raise OSError(5, "the drive is gone")
+        return super().read(*a)
+
+
+ended = threading.Event()
+
+
+def gone():
+    try:
+        api.upload_file(path_or_fileobj=Gone(b"hello" * 100), path_in_repo="a", repo_id="a/b")
+    except Exception:
+        ended.set()
+
+
+reqs.clear()
+threading.Thread(target=gone, daemon=True).start()
+ok = ended.wait(20)
+bad += not ok
+print("ok  " if ok else "FAIL", "a file that cannot be read ends with an error, not in waiting")
 os.environ["HF_GUARD_SKIP"] = "1"
 t("skip", lambda: api.upload_folder(folder_path="dirty", repo_id="a/b"), False)
 print("FAILURES", bad)

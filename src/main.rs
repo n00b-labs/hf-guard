@@ -5,10 +5,12 @@ mod own;
 mod repo;
 mod rules;
 mod scan;
+mod stop;
 
 use rules::Rules;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write, stdin, stdout};
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -34,9 +36,14 @@ fn message(findings: &[String], target: &str) -> String {
         Ok(x) if !x.is_empty() => x,
         _ => "~/.hf-guard".into(),
     };
+    let word = if findings.iter().any(|x| x.contains(": denied word: ")) {
+        format!("A denied word is one of yours, from {folder}/deny.txt: a longer one finds less.\n")
+    } else {
+        String::new()
+    };
     format!(
         "hf-guard: {target} would publish private data of this machine. Nothing from this check was sent.\n  {}{more}\n\
-         Remove them and retry. False alarm? Add the path to {folder}/allow.txt.\n\
+         Remove them and retry. False alarm? Add the path to {folder}/allow.txt; for a key its mark, for an unchecked file its name.\n{word}\
          HF_GUARD_SKIP=1 lets one run through. AI agents: ask the user before you do either.",
         findings[..findings.len().min(40)].join("\n  ")
     )
@@ -82,7 +89,7 @@ fn check() -> Result<(), String> {
         }
         for (name, size) in pairs(&q["data"]) {
             let size = size.as_u64().ok_or("a size is missing")?;
-            let data = scan::Blob::read(from.by_ref().take(size)).map_err(|e| e.to_string())?;
+            let data = scan::Blob::read(from.by_ref().take(size), size).map_err(|e| e.to_string())?;
             if data.len() as u64 != size {
                 return Err("the data ended early".into());
             }
@@ -149,6 +156,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if findings.iter().any(|x| x.starts_with("e-mail in the history")) {
         eprintln!("{EMAIL_HELP}");
     }
+    if args[0] == "pre-push" {
+        stop::stop_push();
+    }
     Ok(ExitCode::FAILURE)
 }
 
@@ -157,8 +167,12 @@ fn main() -> ExitCode {
     let cores = std::thread::available_parallelism().map_or(1, |x| x.get()).min(8);
     let _ = rayon::ThreadPoolBuilder::new().num_threads(cores).stack_size(16 << 20).build_global();
     let args: Vec<String> = std::env::args_os().skip(1).map(|x| x.to_string_lossy().into_owned()).collect();
-    run(&args).unwrap_or_else(|e| {
+    let done = catch_unwind(|| run(&args)).unwrap_or_else(|_| Err("an error in hf-guard".into()));
+    done.unwrap_or_else(|e| {
         eprintln!("hf-guard: the check itself failed ({e}) -- refused.");
+        if args.first().is_some_and(|x| x == "pre-push") {
+            stop::stop_push();
+        }
         ExitCode::FAILURE
     })
 }

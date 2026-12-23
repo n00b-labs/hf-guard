@@ -28,7 +28,7 @@ enum Kind {
 
 pub struct Own {
     pub text: String,
-    what: &'static str,
+    pub what: &'static str,
     kind: Kind,
     anchors: Vec<String>,
 }
@@ -65,6 +65,34 @@ pub fn clean(text: &str) -> Cow<'_, str> {
 
 pub fn lower(text: &str) -> String {
     if text.is_ascii() { text.to_ascii_lowercase() } else { text.to_lowercase() }
+}
+
+/// Leads from places in lower(text) back to the text: some letters get longer or shorter, as the Turkish İ.
+pub struct Unlower<'a> {
+    text: &'a str,
+    lower: usize,
+    at: usize,
+}
+impl<'a> Unlower<'a> {
+    pub fn new(text: &'a str) -> Unlower<'a> {
+        Unlower { text, lower: 0, at: 0 }
+    }
+
+    /// Goes on from the last place, for hits come in order.
+    pub fn of(&mut self, place: usize) -> usize {
+        if place < self.lower {
+            (self.lower, self.at) = (0, 0);
+        }
+        for c in self.text[self.at..].chars() {
+            let n: usize = c.to_lowercase().map(char::len_utf8).sum();
+            if self.lower + n > place {
+                break;
+            }
+            self.lower += n;
+            self.at += c.len_utf8();
+        }
+        self.at
+    }
 }
 
 fn hex(b: &[u8]) -> bool {
@@ -303,10 +331,10 @@ fn digit_mark_before(b: &[u8], i: usize) -> bool {
 
 impl Own {
     pub fn new(entry: &str, what: &'static str) -> Own {
-        let (kind, anchors) = if rx!(Regex, r"^[^\s@]+@[^\s@]+\.[^\s@.]+$").is_match(entry) {
+        let (kind, anchors) = if rx!(Regex, r"^[^\s@]+@[^\s@]+\.[^\s@.]+$").is_match(entry) && entry.len() <= 320 {
             mail_entry(entry)
         } else if rx!(Regex, r"^\+?[0-9\s()./-]+$").is_match(entry)
-            && digits(entry).len() >= 7
+            && (7..=18).contains(&digits(entry).len())
             // An address of a network, a date.
             && !rx!(Regex, r"^(?:\d{1,3}(?:\.\d{1,3}){3}|\d{4}-\d\d-\d\d)$").is_match(entry)
         {
@@ -427,7 +455,7 @@ pub fn find_binary(h: &[u8], own: &[Own], out: &mut Out) -> bool {
             // Digits with gaps between them stand in a row here; any other byte parts them.
             let row = row.get_or_insert_with(|| digit_row(h).map(|x| x.1).collect());
             for a in &x.anchors {
-                let places: Vec<usize> = memmem::find_iter(row, a.as_bytes()).take(1000).collect();
+                let places: Vec<usize> = memmem::find_iter(row, a.as_bytes()).collect();
                 if places.is_empty() {
                     continue;
                 }
@@ -452,7 +480,7 @@ pub fn find_binary(h: &[u8], own: &[Own], out: &mut Out) -> bool {
         'needle: for n in needles.iter().filter(|n| !n.is_empty()) {
             // The upper-case form of a mixed anchor has had its Latin letters lowered with the text.
             let n = n.to_ascii_lowercase();
-            for i in memmem::find_iter(&lower, n.as_bytes()).take(1000) {
+            for i in memmem::find_iter(&lower, n.as_bytes()) {
                 if is_around(h, i, x) {
                     if !out(i, x.what, x.text.clone()) {
                         return false;

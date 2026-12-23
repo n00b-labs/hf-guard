@@ -41,7 +41,7 @@ def main():
     arrays = ("numpy", "joblib", "h5py")
     jobs = [
         (n, uv(n), env)
-        for n in ("test_patterns.py", "test_text.py", "test_media.py", "test_rules.py", "test_many.py", "test_install.py")
+        for n in ("test_patterns.py", "test_text.py", "test_media.py", "test_rules.py", "test_many.py", "test_install.py", "test_packed.py", "test_push.py")
     ]
     jobs += [
         ("test_formats.py", uv("test_formats.py", packages=arrays), env),

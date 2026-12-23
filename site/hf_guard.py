@@ -25,28 +25,37 @@ def _ask(texts, files, data):
     """Texts and paths go as one line of JSON, contents in memory follow it. Returns the refusal, or ""."""
     question = {"texts": texts, "files": files, "data": [(name, size) for name, size, _ in data]}
     flags = {"creationflags": 0x08000000} if os.name == "nt" else {}  # no console window
+
+    def send(part):
+        """False: the program has stopped. What it said is read below."""
+        try:
+            p.stdin.write(part)
+            return True
+        except OSError:
+            return False
+
     p = subprocess.Popen([PROGRAM, "check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **flags)
     try:
+        going = send(json.dumps(question).encode("ascii") + b"\n")
+        for _, size, source in data:
+            if isinstance(source, bytes):
+                going = going and send(source)
+                continue
+            back = source.tell()
+            try:
+                source.seek(0)
+                while going and size > 0:
+                    part = source.read(min(size, 1 << 20))
+                    if not part:
+                        raise EOFError("a file ended early")
+                    going = send(part)
+                    size -= len(part)
+            finally:
+                source.seek(back)
         try:
-            p.stdin.write(json.dumps(question).encode("ascii") + b"\n")
-            for _, size, source in data:
-                if isinstance(source, bytes):
-                    p.stdin.write(source)
-                    continue
-                back = source.tell()
-                try:
-                    source.seek(0)
-                    while size > 0:
-                        part = source.read(min(size, 1 << 20))
-                        if not part:
-                            raise EOFError("a file ended early")
-                        p.stdin.write(part)
-                        size -= len(part)
-                finally:
-                    source.seek(back)
             p.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass  # it has stopped: what it said is read below
+        except OSError:
+            pass
         answer = p.stdout.read().decode("utf-8")
         error = p.stderr.read().decode("utf-8", "replace").strip()
         if p.wait() or not answer:

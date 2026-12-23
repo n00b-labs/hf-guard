@@ -10,3 +10,9 @@
 #
 # Every photo with GPS coordinates:
 #   GPS coordinates in the photo
+#
+# A key that is no secret, by the mark in the message:
+#   key:0123456789abcdef
+#
+# A file that could not be checked, by its name in the message:
+#   backup.zip!notes.txt

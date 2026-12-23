@@ -32,10 +32,11 @@ def config():
     return subprocess.run(["git", "config", "--global", "--get-regexp", "hook"], env=ENV, stdout=subprocess.PIPE).stdout.decode()
 
 
-def run(what, program=PROGRAM):
+def run(what, program=PROGRAM, fails=False):
     r = subprocess.run([program, what], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if r.returncode:
+    if r.returncode and not fails:
         check(what, False, r.stdout)
+    return r.returncode
 
 
 def push():
@@ -68,6 +69,25 @@ try:
     run("uninstall")
     run("uninstall")
     check("only yours is left", v() == (r"X:\hf-guard-tools\site;%USERPROFILE%\mine", winreg.REG_EXPAND_SZ), v())
+    run("install")
+    old = [subprocess.Popen([EXE, "check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV)]
+    time.sleep(0.3)
+    run("install")
+    old.append(subprocess.Popen([EXE, "check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV))
+    time.sleep(0.3)
+    run("install")
+    check("two updates while old ones run", all(p.poll() is None for p in old) and os.path.exists(EXE), os.listdir(HOME))
+    for p in old:
+        p.stdin.close()
+        p.wait()
+    run("install")
+    check("the old ones are gone after the next", not [x for x in os.listdir(HOME) if ".old" in x], os.listdir(HOME))
+    open(CONFIG + ".lock", "w").close()
+    code = run("uninstall", fails=True)
+    os.remove(CONFIG + ".lock")
+    check("git's config is locked: uninstall says so", code != 0 and config() != "", (code, config()))
+    run("uninstall")
+    check("and works the next time", config() == "", config())
 finally:
     if v()[0] is not None:
         winreg.DeleteValue(K, NAME)

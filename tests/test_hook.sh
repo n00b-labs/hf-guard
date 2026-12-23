@@ -76,6 +76,8 @@ echo "word_hf_$K" >tests/k; git add tests/k; want 0 "not a key" git commit -m "t
 want 0 "skipped by hand" git commit --no-verify -m "test: b"
 git init -q --bare ../own.git; want 1 "push after a skipped check" git push ../own.git HEAD:refs/heads/main
 git reset -q --hard HEAD~1; want 0 "clean push" git push ../own.git HEAD:refs/heads/main
+echo 'C:\Users\someone1\y' >tests/y; git add tests/y; git commit -qm "test: y"; cp tests/y y; git add y; git commit -q --no-verify -m "feat: y"
+want 1 "a copy from tests, skipped by hand, is stopped at push" git push ../own.git HEAD:refs/heads/main; git reset -q --hard HEAD~2
 want 1 "no type" git commit --allow-empty -m "some change"; want 1 "path in the message" git commit --allow-empty -m "fix: read C:/Users/someone1/x"
 want 1 "not English" git commit --allow-empty -m "fix: $(printf '\320\264\320\276\320\261\320\260\320\262\320\270\320\273')"
 want 0 "scope and !" git commit --allow-empty -m "fix(git)!: x"

@@ -1,5 +1,5 @@
 //! The hooks of this program's own repository (.githooks): no local path, no key, one form of commit message.
-use crate::git::{git, over, text, zeros};
+use crate::git::{changes, git, over, text, zeros};
 use crate::rules::{Rules, rx};
 use crate::scan::scan_bytes;
 use regex::Regex;
@@ -28,7 +28,7 @@ impl Both {
     }
 
     fn staged(&self) -> Result<Vec<String>> {
-        let names = text(git(&["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], None)?);
+        let names = text(git(&["diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"], None)?);
         let mut out = vec![];
         for name in names.split('\0').filter(|x| !x.is_empty()) {
             out.append(&mut self.file(&git(&["show", &format!(":{name}")], None)?, name));
@@ -74,10 +74,9 @@ impl Both {
                 let tag = rx!(Regex, r"(?m)^tagger .*").replace(&tag, "");
                 out.append(&mut scan_bytes(&self.all, tag.as_bytes(), &format!("tag {name}")));
             }
-            for row in text(over(&["-c", "core.quotePath=false", "rev-list", "--objects"], &revs)?).lines() {
-                let Some((id, name)) = row.split_once(' ').filter(|x| !x.1.is_empty()) else { continue };
-                if seen.insert(row.to_string()) && text(git(&["cat-file", "-t", id], None)?).trim() == "blob" {
-                    out.append(&mut self.file(&git(&["cat-file", "blob", id], None)?, name));
+            for (id, name) in changes(&revs)? {
+                if seen.insert((id.clone(), name.clone())) {
+                    out.append(&mut self.file(&git(&["cat-file", "blob", &id], None)?, &name));
                 }
             }
         }

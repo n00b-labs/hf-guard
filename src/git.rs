@@ -1,6 +1,6 @@
 //! The global pre-push hook, for remotes on huggingface.co.
 use crate::rules::{Rules, rx};
-use crate::scan::{Report, scan_bytes, scan_files};
+use crate::scan::{Report, scan_bytes, scan_files, scan_name};
 use rayon::prelude::*;
 use regex::{Regex, bytes::Regex as Bytes};
 use std::collections::{BTreeSet, HashSet};
@@ -131,6 +131,27 @@ pub fn over(args: &[&str], revs: &[String]) -> Result<Vec<u8>> {
     git(&[args, &["--stdin"]].concat(), Some(revs.join("\n") + "\n"))
 }
 
+/// (blob, name) of every file that these commits add or change. A merge: only what none of its parents has.
+pub fn changes(revs: &[String]) -> Result<Vec<(String, String)>> {
+    let commits = text(over(&["rev-list"], revs)?);
+    let args = ["diff-tree", "--stdin", "-r", "--root", "-c", "--no-commit-id", "--no-renames", "-z"];
+    let all = text(git(&args, Some(commits))?);
+    let mut parts = all.split('\0');
+    let (mut out, mut seen) = (vec![], HashSet::new());
+    while let (Some(about), Some(name)) = (parts.next(), parts.next()) {
+        // :mode mode id id status, with one more mode and id for each further parent
+        let x: Vec<&str> = about.split(' ').collect();
+        if x.len() < 5 || !about.starts_with(':') {
+            return Err("git diff-tree gave something unknown".into());
+        }
+        let (mode, id) = (x[(x.len() - 1) / 2 - 1], x[x.len() - 2]);
+        if !zeros(id) && mode != "160000" && seen.insert((id, name)) {
+            out.push((id.into(), name.into()));
+        }
+    }
+    Ok(out)
+}
+
 /// A push publishes the address of every author and committer to anyone who clones.
 fn emails(r: &Rules, revs: &[String], tag: Option<&str>) -> Result<Vec<String>> {
     let mut rows: Vec<(String, Vec<String>)> = vec![];
@@ -182,7 +203,7 @@ pub fn pre_push(r: &Rules, url: &str, lines: &str) -> Result<Vec<String>> {
     }
     let known = if rows.iter().any(|x| !zeros(x[1])) { published(url) } else { BTreeSet::new() };
     for row in rows {
-        let (name, local, theirs) = (row[0], row[1], row[3]);
+        let (name, local, there, theirs) = (row[0], row[1], row[2], row[3]);
         if zeros(local) {
             continue;
         }
@@ -202,6 +223,7 @@ pub fn pre_push(r: &Rules, url: &str, lines: &str) -> Result<Vec<String>> {
         if let Some(t) = &tag {
             rep.text(t, &format!(" (tag {name})"));
         }
+        rep.text(there, " (name of the branch or tag)");
         findings.append(&mut rep.items);
         let mut names: Vec<(String, String)> = vec![];
         for row in text(over(&["-c", "core.quotePath=false", "rev-list", "--objects"], &revs)?).lines() {
@@ -211,12 +233,13 @@ pub fn pre_push(r: &Rules, url: &str, lines: &str) -> Result<Vec<String>> {
                 names.push((id.into(), name.into()));
             }
         }
-        if names.is_empty() {
-            continue;
-        }
         let kinds = kinds(names.iter().map(|x| &x.0))?;
         let blobs: Vec<_> = names.into_iter().zip(kinds).filter(|x| x.1.1 == "blob").map(|x| x.0).collect();
+        // git names each content once: a copy or a new name of it is judged here.
+        let done: HashSet<String> = blobs.iter().map(|x| x.1.clone()).collect();
         findings.append(&mut blobs_of(r, blobs)?);
+        let more: BTreeSet<String> = changes(&revs)?.into_iter().map(|x| x.1).filter(|x| !done.contains(x)).collect();
+        findings.extend(more.iter().flat_map(|x| scan_name(r, x)));
     }
     Ok(findings)
 }

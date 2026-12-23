@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -49,8 +50,16 @@ impl Blob {
         Ok(Blob::Map(unsafe { Mmap::map(&f)? }))
     }
 
-    /// All of it: small in memory, large in a temporary file.
-    pub fn read(mut from: impl Read) -> io::Result<Blob> {
+    /// All of it: small in memory, large in a temporary file. An error of the source ends it like its end, for what came
+    /// before can be read by anyone. `packed` is the size it is unpacked from.
+    pub fn read(from: impl Read, packed: u64) -> io::Result<Blob> {
+        struct Soft<R>(R);
+        impl<R: Read> Read for Soft<R> {
+            fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+                Ok(self.0.read(to).unwrap_or(0))
+            }
+        }
+        let mut from = Soft(from);
         let mut data = vec![];
         from.by_ref().take(IN_MEMORY).read_to_end(&mut data)?;
         if (data.len() as u64) < IN_MEMORY {
@@ -59,7 +68,10 @@ impl Blob {
         let mut f = tempfile::tempfile()?;
         f.write_all(&data)?;
         drop(data);
-        io::copy(&mut from, &mut f)?;
+        let most = packed.saturating_mul(200).max(1 << 30);
+        if io::copy(&mut from.by_ref().take(most), &mut f)? == most {
+            return Err(io::Error::other("it unpacks to more than 200 times its size"));
+        }
         Ok(Blob::Map(unsafe { Mmap::map(&f)? }))
     }
 }
@@ -87,6 +99,13 @@ impl<'a> Report<'a> {
         }
     }
 
+    /// Content nobody could read here is refused too, unless allow.txt has its name.
+    fn unread(&mut self, at: &str, why: &str) {
+        if !self.rules.is_allowed(&format!("{}{at}", self.name)) {
+            self.add(at, "not checked", why.into());
+        }
+    }
+
     pub fn text(&mut self, text: &str, at: &str) {
         self.text_as(text, at, How::default());
     }
@@ -109,10 +128,8 @@ enum As {
 }
 
 pub fn utf16(b: &[u8], big: bool) -> String {
-    let unit = |c: &[u8]| {
-        if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }
-    };
-    String::from_utf16_lossy(&b.chunks_exact(2).map(unit).collect::<Vec<_>>())
+    let unit = |c: &[u8; 2]| if big { u16::from_be_bytes(*c) } else { u16::from_le_bytes(*c) };
+    String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(unit).collect::<Vec<_>>())
 }
 
 fn decode(b: &[u8], how: As) -> Cow<'_, str> {
@@ -199,7 +216,7 @@ fn piece(rules: &Rules, d: &[u8], a: usize, b: usize, how: As, strong: bool) -> 
 
 fn lines(d: &[u8], how: As) -> usize {
     match how {
-        As::Utf16 { big } => d.chunks_exact(2).filter(|c| *c == if big { b"\0\n" } else { b"\n\0" }).count(),
+        As::Utf16 { big } => d.as_chunks::<2>().0.iter().filter(|c| *c == if big { b"\0\n" } else { b"\n\0" }).count(),
         _ => memchr::memchr_iter(b'\n', d).count(),
     }
 }
@@ -391,7 +408,7 @@ fn string(s: String, recent: &mut Vec<String>, rep: &mut Report, at: &str) {
         let (root, rest) = (&recent[k], &recent[k + 1..]);
         let drive = root.len() == 3
             && root.as_bytes()[0].is_ascii_alphabetic()
-            && root[1..2] == *":"
+            && root.as_bytes()[1] == b':'
             && root.ends_with(['/', '\\']);
         let part = |p: &String| !p.is_empty() && p.chars().all(|c| rules::is_word(c) || ".- ".contains(c));
         if (drive || root == "/" || root == "\\") && rest.len() >= 2 && rest.iter().all(part) {
@@ -546,20 +563,16 @@ fn npy(d: &[u8], rep: &mut Report, at: &str) -> Option<()> {
         pickle(rest, rep, at, false);
         return None;
     }
-    let big = match rx!(Regex, r"'descr': '([<>])U").captures(&header)?.get(1)?.as_str() {
-        ">" => true,
-        _ => false,
-    };
-    let unit = |c: &[u8]| {
-        let c: [u8; 4] = c.try_into().unwrap();
-        char::from_u32(if big { u32::from_be_bytes(c) } else { u32::from_le_bytes(c) }).unwrap_or('\u{fffd}')
+    let big = rx!(Regex, r"'descr': '([<>])U").captures(&header)?.get(1)?.as_str() == ">";
+    let unit = |c: &[u8; 4]| {
+        char::from_u32(if big { u32::from_be_bytes(*c) } else { u32::from_le_bytes(*c) }).unwrap_or('\u{fffd}')
     };
     let step = 16 << 20;
     let mut from = 0;
     while from < rest.len() && !rep.full() {
         // A break after each run of zeros keeps neighbours apart.
         let mut text = String::new();
-        for c in rest[from..(from + step + OVERLAP * 4).min(rest.len())].chunks_exact(4).map(unit) {
+        for c in rest[from..(from + step + OVERLAP * 4).min(rest.len())].as_chunks::<4>().0.iter().map(unit) {
             match c {
                 '\0' if text.ends_with('\n') => {}
                 '\0' => text.push('\n'),
@@ -605,6 +618,7 @@ fn gps(d: &[u8]) -> Option<bool> {
                     }
                 }
             }
+            break; // a picture has one such block
         }
     }
     Some(false)
@@ -701,7 +715,7 @@ fn safetensors(d: &[u8], rep: &mut Report, at: &str) -> bool {
         rep.text(&String::from_utf8_lossy(raw), at);
         return false;
     };
-    let mut last = 0;
+    let (mut last, before) = (0, rep.items.len());
     // Decoded first: JSON escapes would hide a path's shape.
     for (key, value) in &header {
         if key == "__metadata__" {
@@ -717,35 +731,71 @@ fn safetensors(d: &[u8], rep: &mut Report, at: &str) -> bool {
             None => return false,
         }
     }
-    // Bytes after the last tensor belong to nothing a loader reads.
-    if let Some(rest) = end.checked_add(last).and_then(|x| d.get(x..)) {
-        binary(rest, rep, &format!("{at} (after the tensors)"));
+    if rep.items.len() == before {
+        rep.text(&String::from_utf8_lossy(raw), at); // fields no loader knows
     }
+    // Bytes after the last tensor belong to nothing a loader reads.
+    let Some(rest) = end.checked_add(last).and_then(|x| d.get(x..)) else {
+        return false;
+    };
+    binary(rest, rep, &format!("{at} (after the tensors)"));
     true
 }
 
 fn zip(d: &[u8], rep: &mut Report, at: &str, depth: usize) -> Option<()> {
     let mut z = zip::ZipArchive::new(Cursor::new(d)).ok()?;
-    rep.text(&String::from_utf8_lossy(z.comment()).into_owned(), &format!("{at} (zip comment)"));
+    rep.text(&String::from_utf8_lossy(z.comment()), &format!("{at} (zip comment)"));
+    // (name, comment, packed size, where it begins)
+    let mut all = vec![];
     for k in 0..z.len() {
+        let f = z.by_index_raw(k).ok()?;
+        let name = String::from_utf8_lossy(f.name_raw()).into_owned();
+        all.push((name, f.comment().to_string(), f.compressed_size(), f.header_start()));
+    }
+    let names: HashSet<&str> = all.iter().map(|x| &x.0[..]).collect();
+    for (k, (name, comment, packed, _)) in all.iter().enumerate() {
         if rep.full() {
-            break;
+            return Some(());
         }
-        let f = z.by_index(k).ok()?;
-        let name = f.name().ok()?.into_owned();
         let inner = format!("{at}!{name}");
-        rep.text(&name, &inner);
-        if f.is_dir() || rx!(Regex, r"(?:^|/)data/\d+$").is_match(&name) {
-            continue; // a torch archive's tensors
+        rep.text(name, &inner);
+        rep.text(comment, &format!("{inner} (comment)"));
+        // The tensors of a torch archive: numbers beside its data.pkl.
+        let tensor = rx!(Regex, r"^(.*/|)data/\d+$").captures(name);
+        if name.ends_with('/') || tensor.is_some_and(|c| names.contains(&format!("{}data.pkl", &c[1])[..])) {
+            continue;
         }
-        let data = Blob::read(f).ok()?;
-        scan(&data, &name, rep, &inner, depth + 1);
+        match z.by_index(k) {
+            Err(_) => rep.unread(&inner, "it is encrypted, damaged or packed in an unknown way"),
+            Ok(f) => {
+                let size = f.size();
+                match Blob::read(f, *packed) {
+                    Ok(data) => {
+                        scan(&data, name, rep, &inner, depth + 1);
+                        if (data.len() as u64) < size {
+                            rep.unread(&inner, "it is damaged or packed in an unknown way");
+                        }
+                    }
+                    Err(e) => rep.unread(&inner, &e.to_string()),
+                }
+            }
+        }
+    }
+    // What stands before the archive and after it.
+    let first = all.iter().map(|x| x.3 as usize).min().unwrap_or(0);
+    let end = memchr::memmem::rfind(d, b"PK\x05\x06").unwrap_or(d.len());
+    let end = end + 22 + d.get(end + 20..end + 22).map_or(0, |n| n[0] as usize + n[1] as usize * 256);
+    for (rest, what) in [(d.get(..first), "before"), (d.get(end..), "after")] {
+        if let Some(rest) = rest.filter(|x| !x.is_empty()) {
+            scan(rest, "", rep, &format!("{at} ({what} the archive)"), depth + 1);
+        }
     }
     Some(())
 }
 
 fn tar(d: &[u8], rep: &mut Report, at: &str, depth: usize) -> Option<()> {
     let mut t = tar::Archive::new(Cursor::new(d));
+    t.set_ignore_zeros(true); // archives one after another
     for f in t.entries().ok()? {
         if rep.full() {
             break;
@@ -754,24 +804,108 @@ fn tar(d: &[u8], rep: &mut Report, at: &str, depth: usize) -> Option<()> {
         let name = String::from_utf8_lossy(&f.path_bytes()).into_owned();
         let inner = format!("{at}!{name}");
         rep.text(&name, &inner);
+        // tar writes down the account that made it. Only your own counts: tools and others put theirs there too.
+        let mut more = vec![];
+        for x in [f.header().username_bytes(), f.header().groupname_bytes()].into_iter().flatten() {
+            let who = String::from_utf8_lossy(x).into_owned();
+            let own = &rep.rules.own_user;
+            if !own.is_empty()
+                && who.to_lowercase() == *own
+                && rep.rules.user(&who, true)
+                && !rep.rules.is_allowed(&who)
+            {
+                rep.add(&format!("{at} (owner of the files)"), "user name", who.clone());
+            }
+            more.push(who);
+        }
+        more.extend(f.link_name_bytes().map(|x| String::from_utf8_lossy(&x).into_owned()));
+        if let Ok(Some(x)) = f.pax_extensions() {
+            more.extend(x.flatten().map(|x| String::from_utf8_lossy(x.value_bytes()).into_owned()));
+        }
+        rep.text(&more.join("\n"), &format!("{inner} (header)"));
         if f.header().entry_type().is_file() {
-            let data = Blob::read(&mut f).ok()?;
-            scan(&data, &name, rep, &inner, depth + 1);
+            let size = f.size();
+            match Blob::read(&mut f, size) {
+                Ok(data) => scan(&data, &name, rep, &inner, depth + 1),
+                Err(e) => rep.unread(&inner, &e.to_string()),
+            }
         }
     }
     Some(())
 }
 
-/// joblib's compressed pickles, and .gz. None: it only looked like one.
-fn unpack(d: &[u8]) -> Option<(Blob, &'static str)> {
-    let all = |r: Box<dyn Read + '_>| Blob::read(r).ok();
-    match d {
-        [0x1f, 0x8b, ..] => Some((all(Box::new(flate2::read::MultiGzDecoder::new(d)))?, "!gz")),
-        [b'x', 1 | 0x5e | 0x9c | 0xda, ..] => Some((all(Box::new(flate2::read::ZlibDecoder::new(d)))?, "")),
-        [b'B', b'Z', b'h', ..] => Some((all(Box::new(bzip2::read::BzDecoder::new(d)))?, "")),
-        [0xfd, b'7', b'z', b'X', b'Z', ..] => Some((all(Box::new(lzma_rust2::XzReader::new(d, true)))?, "")),
-        [0x5d, 0, 0, ..] => Some((all(Box::new(lzma_rust2::LzmaReader::new_mem_limit(d, 1 << 20, None).ok()?))?, "")),
-        _ => None,
+/// Compressed streams of one kind, one after another, as pbzip2 and bgzip write them.
+struct Packed<'a> {
+    rest: &'a [u8],
+    now: Option<Stream<'a>>,
+    began: &'a [u8],
+    /// Bytes unpacked from the stream that is read now.
+    given: usize,
+    broken: bool,
+}
+enum Stream<'a> {
+    Gz(flate2::bufread::GzDecoder<&'a [u8]>),
+    Zlib(flate2::bufread::ZlibDecoder<&'a [u8]>),
+    Bz(bzip2::bufread::BzDecoder<&'a [u8]>),
+    Xz(Box<lzma_rust2::XzReader<&'a [u8]>>),
+    Lzma(Box<lzma_rust2::LzmaReader<&'a [u8]>>),
+}
+
+impl<'a> Stream<'a> {
+    fn new(d: &'a [u8]) -> Option<Stream<'a>> {
+        Some(match d {
+            [0x1f, 0x8b, ..] => Stream::Gz(flate2::bufread::GzDecoder::new(d)),
+            [b'x', 1 | 0x5e | 0x9c | 0xda, ..] => Stream::Zlib(flate2::bufread::ZlibDecoder::new(d)),
+            [b'B', b'Z', b'h', ..] => Stream::Bz(bzip2::bufread::BzDecoder::new(d)),
+            [0xfd, b'7', b'z', b'X', b'Z', ..] => Stream::Xz(Box::new(lzma_rust2::XzReader::new(d, false))),
+            [0x5d, 0, 0, ..] => Stream::Lzma(Box::new(lzma_rust2::LzmaReader::new_mem_limit(d, 1 << 20, None).ok()?)),
+            _ => return None,
+        })
+    }
+    fn rest(self) -> &'a [u8] {
+        match self {
+            Stream::Gz(x) => x.into_inner(),
+            Stream::Zlib(x) => x.into_inner(),
+            Stream::Bz(x) => x.into_inner(),
+            Stream::Xz(x) => x.into_inner(),
+            Stream::Lzma(x) => x.into_inner(),
+        }
+    }
+}
+
+impl Read for Packed<'_> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        while !self.broken && !to.is_empty() {
+            let Some(now) = &mut self.now else {
+                self.now = Stream::new(self.rest);
+                (self.began, self.given) = (self.rest, 0);
+                if self.now.is_none() {
+                    break;
+                }
+                continue;
+            };
+            let n = match now {
+                Stream::Gz(x) => x.read(to),
+                Stream::Zlib(x) => x.read(to),
+                Stream::Bz(x) => x.read(to),
+                Stream::Xz(x) => x.read(to),
+                Stream::Lzma(x) => x.read(to),
+            };
+            match n {
+                Ok(0) => self.rest = self.now.take().unwrap().rest(),
+                Ok(n) => {
+                    self.given += n;
+                    return Ok(n);
+                }
+                // What follows a good stream need not be one.
+                Err(_) => {
+                    self.broken = self.given > 0 || self.began.len() == self.rest.len();
+                    self.rest = self.began;
+                    break;
+                }
+            }
+        }
+        Ok(0)
     }
 }
 
@@ -782,16 +916,36 @@ fn scan(d: &[u8], name: &str, rep: &mut Report, at: &str, depth: usize) {
         return;
     }
     if depth < DEEP {
-        if head.starts_with(b"PK\x03\x04") && zip(d, rep, at, depth).is_some() {
-            return;
+        if head.starts_with(b"PK\x03\x04") {
+            if zip(d, rep, at, depth).is_some() {
+                return;
+            }
+            rep.unread(at, "a damaged zip archive");
         }
         if head.get(257..262) == Some(b"ustar") && tar(d, rep, at, depth).is_some() {
             return;
         }
-        if let Some((data, mark)) = unpack(d) {
-            let name = base.strip_suffix(".gz").unwrap_or(&base);
-            return scan(&data, name, rep, &format!("{at}{mark}"), depth + 1);
+        if Stream::new(d).is_some() {
+            let mut p = Packed { rest: d, now: None, began: d, given: 0, broken: false };
+            let inner = format!("{at}{}", if d[0] == 0x1f { "!gz" } else { "" });
+            match Blob::read(&mut p, d.len() as u64) {
+                Ok(data) if !data.is_empty() => {
+                    scan(&data, base.strip_suffix(".gz").unwrap_or(&base), rep, &inner, depth + 1)
+                }
+                Ok(_) => {}
+                Err(e) => rep.unread(&inner, &e.to_string()),
+            }
+            if !p.broken {
+                // The name of the file is in front, and anything may follow.
+                binary(&d[..d.len().min(1024)], rep, at);
+                if !p.rest.is_empty() {
+                    scan(p.rest, "", rep, &format!("{at} (after the packed data)"), depth + 1);
+                }
+                return;
+            }
         }
+    } else if [&b"PK\x03\x04"[..], b"\x1f\x8b\x08", b"BZh", b"\xfd7zXZ"].iter().any(|x| head.starts_with(x)) {
+        rep.unread(at, "it is packed too many times over");
     }
     if head.starts_with(b"\x93NUMPY") && npy(d, rep, at).is_some() {
         return;
@@ -858,10 +1012,21 @@ fn judge_name(name: &str, rep: &mut Report) {
     }
 }
 
+/// For a name whose content was read under another one.
+pub fn scan_name(rules: &Rules, name: &str) -> Vec<String> {
+    let mut rep = Report::new(rules, name);
+    judge_name(name, &mut rep);
+    rep.items
+}
+
 pub fn scan_bytes(rules: &Rules, data: &[u8], name: &str) -> Vec<String> {
     let mut rep = Report::new(rules, name);
     judge_name(name, &mut rep);
-    scan(data, &name.replace('\\', "/"), &mut rep, "", 0);
+    let run = AssertUnwindSafe(|| scan(data, &name.replace('\\', "/"), &mut rep, "", 0));
+    if catch_unwind(run).is_err() {
+        let report = "please report it: https://github.com/m-bo-one/hf-guard/issues";
+        rep.items.push(format!("{name}: not checked: the check stopped on this file, {report}"));
+    }
     rep.items
 }
 
@@ -873,9 +1038,9 @@ struct Clean {
 /// A smaller file is read again faster than it is looked up.
 const REMEMBER: u64 = 16 << 20;
 
-fn sha(text: &str) -> String {
+pub fn sha(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 impl Clean {
@@ -889,7 +1054,8 @@ impl Clean {
     }
 
     fn mark(&self, path: &Path, name: &str, m: &std::fs::Metadata) -> Option<String> {
-        Some(sha(&format!("{:?}", (&self.rules, path, name, m.len(), m.modified().ok()?, m.created().ok()))))
+        let all = (&self.rules, path, name, m.len(), m.modified().ok()?, m.created().ok());
+        Some(sha(format!("{all:?}").as_bytes()))
     }
 }
 
