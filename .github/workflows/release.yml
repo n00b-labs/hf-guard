@@ -1,18 +1,20 @@
-# A tag such as v1.0.0 builds the program for each system and puts it into a release.
+# A tag such as v1.0.0 builds the program for each system and puts all of them into one release.
 name: release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     strategy:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: hf-guard-windows-x64.exe }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: hf-guard-linux-x64 }
+          # musl: runs on every Linux, however old its libraries.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: hf-guard-linux-x64 }
           - { os: macos-latest, target: aarch64-apple-darwin, name: hf-guard-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: hf-guard-macos-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -21,7 +23,6 @@ jobs:
     env:
       # No C runtime to install.
       RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup target add ${{ matrix.target }}
@@ -32,7 +33,20 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }}
           program=target/${{ matrix.target }}/release/hf-guard${{ matrix.os == 'windows-latest' && '.exe' || '' }}
           if grep -qaF -e "$home" -e "$back" "$program"; then echo "a path is left in it"; exit 1; fi
-      - run: |
-          cp target/${{ matrix.target }}/release/hf-guard${{ matrix.os == 'windows-latest' && '.exe' || '' }} ${{ matrix.name }}
-          gh release create "$GITHUB_REF_NAME" --generate-notes || true
-          gh release upload "$GITHUB_REF_NAME" ${{ matrix.name }} --clobber
+          cp "$program" ${{ matrix.name }}
+      - run: test "v$(./${{ matrix.name }} --version | cut -d' ' -f2)" = "$GITHUB_REF_NAME"
+        if: matrix.target != 'x86_64-apple-darwin'
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "${{ matrix.name }}", if-no-files-found: error }
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - run: sha256sum hf-guard-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" hf-guard-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
