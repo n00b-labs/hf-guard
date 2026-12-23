@@ -25,7 +25,7 @@ In pictures it also checks ComfyUI workflows and GPS coordinates.
 
 ## Install
 
-Needs Python 3.7+ and Git 2.54+. Tested on Windows only.
+Needs Python 3.8+ and Git 2.54+. Tested on Windows only.
 
 ```
 git clone https://github.com/m-bo-one/hf-guard
