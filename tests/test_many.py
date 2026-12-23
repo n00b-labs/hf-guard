@@ -9,8 +9,6 @@ import random
 T = tempfile.mkdtemp()
 R = random.Random(1)
 LINE = "a line of ordinary text, number %d, with nothing private in it \u0438 \u0435\u0449\u0451\n"
-g.HOME = os.path.join(T, "home")
-
 
 def put(name, data, age=100):
     path = os.path.join(T, name)
@@ -20,34 +18,47 @@ def put(name, data, age=100):
     return path
 
 
-def fresh():
-    g._cache.clear()
-    g._clean_files = None
+def scan(pairs):
+    return g.ask(files=pairs)
 
 
-# ---- one large text, cut into parts
-lines = [LINE % k for k in range(60000)]
-for k in (0, 7, 20011, 41234, 59999):
+# ---- one large text, read in pieces
+SOME = [LINE % k for k in range(200000)]
+SIZE = len("".join(SOME).encode())
+check("the text is longer than a few pieces", SIZE > 3 * g.CHUNK)
+lines = list(SOME)
+want = []
+for k in (0, 7, 50011, 141234, 199999):
     lines[k] = "saved to C:\\Users\\someone%d\\runs\n" % k
+    want.append("big.jsonl:%d: path: C:\\Users\\someone%d\\runs" % (k + 1, k))
 big = put("big.jsonl", "".join(lines).encode())
-whole = g._scan_path(big, "big.jsonl")
-g.SPREAD = g.PIECE = 1 << 20
-started = []
-spread = g._spread
-g._spread = lambda jobs, sizes: started.append(len(jobs)) or spread(jobs, sizes)
-check("a large text in parts: same findings, same lines", g.scan(big, "big.jsonl") == whole and len(whole) == 5, whole)
-check("it was cut", started and started[0] > 2, started)
-check("cuts are at ends of lines", all(open(big, "rb").read()[c - 1 : c] == b"\n" for c in g._cuts(big, os.path.getsize(big))[1:]))
-at = [0]
-for _ in range(30):  # something private around every possible cut
-    fresh()
-    k = R.randrange(60000)
-    some = [LINE % n for n in range(60000)]
-    some[k] = "x" * R.randrange(100) + " C:\\Users\\someone1\\runs\n"
-    path = put("cut.csv", "".join(some).encode())
-    if g.scan(path, "cut.csv") != ["cut.csv:%d: path: C:\\Users\\someone1\\runs" % (k + 1)]:
-        at.append(k)
-check("30 random places are found with their line", at == [0], at)
+check("a large text in pieces: all findings, right lines", scan([(big, "big.jsonl")]) == want, scan([(big, "big.jsonl")]))
+wrong = []
+text = "".join(SOME).encode()
+for encoding in ("utf-8", "utf-16"):
+    for turn in range(40):  # something private around every cut, and anywhere
+        near = R.choice((1, 2, 3)) * g.CHUNK // (2 if encoding == "utf-16" else 1) + R.randrange(-300, 300)
+        k = text.count(b"\n", 0, near if turn % 4 else R.randrange(len(text)))
+        some = list(SOME)
+        some[k] = "x" * R.randrange(100) + " C:\\Users\\someone1\\runs\n"
+        found = g.scan("".join(some).encode(encoding), "cut.csv")
+        if found[:1] != ["cut.csv:%d: path: C:\\Users\\someone1\\runs" % (k + 1)]:
+            wrong.append((encoding, k, found))
+check("80 places around the cuts are found with their line", not wrong, wrong[:3])
+wrong = []
+filler = {"binary": b"\0\1\2\3\4\5\6\7" * (g.CHUNK // 8 * 2), "one line": b"abcd efg" * (g.CHUNK // 8 * 2), "Cyrillic": "\u0438\u0439".encode() * (g.CHUNK // 2)}
+secrets = {"path": W.encode() + b" ", "home": b" /home/alice/data ", "key": b" hf_" + b"A" * 34 + b" ", "words": "\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432 ".encode(),
+           "json": json.dumps("\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432").encode(), "phone": b" +49 151 23456789 "}
+for kind, fill in filler.items():
+    for name, secret in secrets.items():
+        if kind == "binary" and name == "json":
+            continue
+        for at in range(-len(secret) - 8, 9, 1 if kind == "one line" else 5):
+            at = g.CHUNK + at // 2 * 2
+            data = fill[:at] + b" " + secret + fill[at:]
+            if not g.scan(data, "a.dat", allow=[], deny=["\u0418\u0432\u0430\u043d \u041f\u0435\u0442\u0440\u043e\u0432", "+49 151 23456789"]):
+                wrong.append((kind, name, at))
+check("nothing is lost where a long line or binary data is cut", not wrong, wrong[:5])
 
 # ---- many files
 names = []
@@ -55,50 +66,42 @@ for k in range(40):
     names.append("f%02d.bin" % k)
     put(names[-1], os.urandom(200000) + (W.encode() if k % 7 == 3 else b"") + b"\0" * 10)
 pairs = [(os.path.join(T, n), n) for n in names]
-fresh()
-together = g.scan_all(pairs)
-check("many files: same as one by one", together == [x for p, n in pairs for x in g._scan_path(p, n)] and len(together) == 6, together)
-fresh()
-real, sys.executable = sys.executable, os.path.join(T, "python.exe")
-check("processes that do not start: read here", g.scan_all(pairs) == together)
-sys.executable = os.path.join(T, "blender.exe")
-fresh()
-check("a program with Python inside is never started again", g.scan_all(pairs) == together)
-sys.executable = real
-fresh()
+together = scan(pairs)
+check("many files: same as one by one", together == [x for p in pairs for x in scan([p])] and len(together) == 6, together)
 try:
-    g.scan_all(pairs + [(os.path.join(T, "absent"), "absent")])
+    scan(pairs + [(os.path.join(T, "absent"), "absent")])
     check("a missing file is an error", False)
 except OSError:
-    check("a missing file is an error, and leaves nothing behind", g.scan_all(pairs) == together)
+    check("a missing file is an error, and the next question is answered", scan(pairs) == together)
 
 # ---- memory of clean files
-g.SPREAD = 1 << 40
-reads = []
-scan_path = g._scan_path
-g._scan_path = lambda path, name: reads.append(name) or scan_path(path, name)
-data = os.urandom(2 << 20)
-clean, dirty, young = put("clean.bin", data), put("dirty.bin", data + W.encode() + b"\0"), put("young.bin", data, 0)
-three = [(clean, "clean.bin"), (dirty, "dirty.bin"), (young, "young.bin")]
+HOME = os.path.join(T, "home")
+os.mkdir(HOME)
+MEMORY = os.path.join(HOME, "clean")
+data = os.urandom(17 << 20)
+clean = put("clean.bin", data)
 
 
-def again():
-    fresh()
-    del reads[:]
-    return bool(g.scan_all(three)), list(reads)
+def run(name="clean.bin", word="", code=0):
+    """Number of files now in the memory."""
+    with open(os.path.join(HOME, "deny.txt"), "w") as f:
+        f.write(word)
+    r = subprocess.run([PROGRAM, "scan", os.path.join(T, name)], env=dict(os.environ, HF_GUARD_HOME=HOME), capture_output=True)
+    assert r.returncode == code, r.stderr
+    return len(open(MEMORY, "rb").read().split()) if os.path.exists(MEMORY) else 0
 
 
-check("first time all are read", again() == (True, ["clean.bin", "dirty.bin", "young.bin"]))
-check("then only what was not clean, or just written", again() == (True, ["dirty.bin", "young.bin"]), reads)
+check("a clean file is remembered once", (run(), run()) == (1, 1))
 put("clean.bin", data[:-40] + W.encode() + b"\0" * (40 - len(W)), 50)
-check("a change of the same size is noticed", "clean.bin" in again()[1])
+check("a change of the same size is noticed", run(code=1) == 1)
 put("clean.bin", data)
-again()
-g.DENY.append(("zebra", "denied word", g._own_entry("zebra")))
-check("a new word in deny.txt: all are read again", len(again()[1]) == 3)
-g.DENY.pop()
-check("the memory holds no path", "clean.bin" not in open(os.path.join(g.HOME, "clean")).read())
-with open(os.path.join(g.HOME, "clean"), "wb") as f:
+check("the old file again: still known, or read again", run() in (1, 2))
+before = run()
+check("a new word in deny.txt: read again", run(word="zebra") == before + 1)
+put("young.bin", data, 0)
+check("a file just written is not remembered", run("young.bin", "zebra") == before + 1)
+check("the memory holds no path", b"clean.bin" not in open(MEMORY, "rb").read())
+with open(MEMORY, "wb") as f:
     f.write(b"\xff\xfe broken")
-check("a broken memory is ignored", len(again()[1]) == 3)
+check("a broken memory is ignored", run() >= 1)
 finish()

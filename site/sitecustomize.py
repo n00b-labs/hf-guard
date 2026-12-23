@@ -23,7 +23,7 @@ class _Loader(object):
         guard = sys.modules.get("_hf_guard")
         if guard is None:
             import importlib.util
-            path = os.path.join(os.path.dirname(_HERE), "hf_guard.py")
+            path = os.path.join(_HERE, "hf_guard.py")
             spec = importlib.util.spec_from_file_location("_hf_guard", path)
             guard = importlib.util.module_from_spec(spec)
             # An error here fails the import of huggingface_hub: no guard, no upload.

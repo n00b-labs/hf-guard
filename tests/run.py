@@ -1,4 +1,4 @@
-"""All tests at once: python tests/run.py. Needs uv, git and git-lfs; the uploads go to a local stub, never to the Hub."""
+"""All tests at once: python tests/run.py. Needs cargo, uv, git and git-lfs; the uploads go to a local stub, never to the Hub."""
 
 import os
 import shutil
@@ -20,13 +20,13 @@ def uv(script, *args, packages=()):
 
 
 def main():
-    guard = tempfile.mkdtemp()
-    for name in ("hf_guard.py", "install.py", "pre-push.sh"):
-        shutil.copy(os.path.join(ROOT, name), guard)
+    subprocess.run(["cargo", "build", "--release", "--manifest-path", os.path.join(ROOT, "Cargo.toml")], check=True)
+    exe = "hf-guard.exe" if os.name == "nt" else "hf-guard"
+    guard = tempfile.mkdtemp()  # as it is installed
+    shutil.copy(os.path.join(ROOT, "target", "release", exe), guard)
     shutil.copytree(
         os.path.join(ROOT, "site"), os.path.join(guard, "site"), ignore=shutil.ignore_patterns("__pycache__")
     )
-    shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(guard, "examples"))
     # A home of its own, so your allow.txt and deny.txt change nothing.
     env = dict(
         os.environ,

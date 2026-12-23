@@ -4,15 +4,8 @@ import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from samples import *
-import shutil, subprocess, install as i
+import shutil, subprocess
 
-S = i.SITE
-check(
-    "own pythonpath kept",
-    i.new_value(r"C:\work\hf-guard-tools\site;C:\work\pylibs", False)
-    == S + r";C:\work\hf-guard-tools\site;C:\work\pylibs",
-)
-check("old copy replaced", i.new_value(r"X:\hf-guard\site;C:\p", False) == S + r";C:\p")
 for x in ("/mnt/data/train", "/mnt/images/coco", "/mnt/nvme1/x", "/mnt/disk-2/x"):
     check("quiet " + x, not g.scan(('d: "%s"' % x).encode(), "a.yaml"))
 check("mnt nas", g.scan(b"d: /mnt/someones_nas/x", "a.yaml"))
@@ -49,10 +42,6 @@ for name, s in {
         a = time.time() - a
         check("fast %s %s %.2f" % (name, "bin" if b else "txt", a), a < 2)
 d = tempfile.mkdtemp()
-shutil.copy(os.path.join(GUARD, "hf_guard.py"), d)
-
-
-shutil.copytree(os.path.join(GUARD, "examples"), os.path.join(d, "examples"))
 
 
 def al(entry, content, name="config.txt"):
@@ -62,7 +51,7 @@ def al(entry, content, name="config.txt"):
     os.mkdir(q)
     open(os.path.join(q, name), "w").write(content)
     return subprocess.run(
-        [sys.executable, os.path.join(d, "hf_guard.py"), "scan", q],
+        [PROGRAM, "scan", q],
         capture_output=True,
         env=dict(os.environ, HF_GUARD_HOME=d),
     ).returncode
@@ -86,7 +75,7 @@ def denied(word, data, encoding="utf-8", name="a.txt"):
         f.write("# comment\n%s\n" % word)
     with open(os.path.join(home, name), "wb") as f:
         f.write(data)
-    command = [sys.executable, os.path.join(d, "hf_guard.py"), "scan", os.path.join(home, name)]
+    command = [PROGRAM, "scan", os.path.join(home, name)]
     r = subprocess.run(command, capture_output=True, env=dict(os.environ, HF_GUARD_HOME=home))
     return b"denied word" in r.stderr
 
@@ -114,7 +103,7 @@ bad = os.path.join(d, "bad.txt")
 with open(bad, "w") as f:
     f.write(W)
 r = subprocess.run(
-    [sys.executable, os.path.join(d, "hf_guard.py"), "scan", bad],
+    [PROGRAM, "scan", bad],
     capture_output=True,
     env=dict(os.environ, HF_GUARD_HOME=home),
 )
@@ -122,7 +111,7 @@ check(
     "a refusal creates the lists", r.returncode == 1 and sorted(os.listdir(home)) == ["allow.txt", "deny.txt"], r.stderr
 )
 r = subprocess.run(
-    [sys.executable, os.path.join(d, "hf_guard.py"), "scan", bad],
+    [PROGRAM, "scan", bad],
     capture_output=True,
     env=dict(os.environ, HF_GUARD_HOME=home),
 )

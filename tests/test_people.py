@@ -14,15 +14,17 @@ import email_normalize, phonenumbers as pn
 R = random.Random(1)
 
 
-def entries(line):
-    return [(x, "own", g._own_entry(x)) for x in g._own_entries([line])]
+def caught(entry, text, binary=False):
+    return caught_all(entry, [text], binary)[0]
 
 
-def caught(own, text, binary=False):
-    own = entries(own) if isinstance(own, str) else own
+def caught_all(entry, texts, binary=False):
+    """Whether the entry of deny.txt is found in each of the texts."""
     if binary:
-        return bool(list(g._find_own_binary(text.encode("utf-8").decode("latin-1"), own)))
-    return bool(list(g._find_own(g._clean(text).lower(), own)))
+        return [any("denied word" in x for x in g.scan(t.encode(), "a.bin", allow=[], deny=[entry])) for t in texts]
+    found = g.ask(texts=[("%d" % k, t) for k, t in enumerate(texts)], allow=[], deny=[entry])
+    found = {int(x.split(":", 1)[0]) for x in found if ": denied word: " in x}
+    return [k in found for k in range(len(texts))]
 
 
 def group(label, table, want):
@@ -80,21 +82,19 @@ for region in sorted(pn.SUPPORTED_REGIONS):
         if len(plain) >= 9:
             kinds["home"] = home
         for label, entry in kinds.items():
-            own = entries(entry)
-            for what, text in texts.items():
+            for (what, text), there in zip(texts.items(), caught_all(entry, ["tel: " + t + ", x" for t in texts.values()])):
                 pairs += 1
-                if not caught(own, "tel: " + text + ", x"):
+                if not there:
                     missed.setdefault((label, what), []).append("%s %s/%s" % (region, entry, text))
             other = nsn[:-1] + str((int(nsn[-1]) + 1) % 10)
-            for text in ("+%d%s" % (number.country_code, other), "tel " + other, nsn + "7", "3" + nsn + "3", "0." + nsn, "x%sx" % nsn):
-                if caught(own, text):
+            others = ("+%d%s" % (number.country_code, other), "tel " + other, nsn + "7", "3" + nsn + "3", "0." + nsn, "x%sx" % nsn)
+            for text, there in zip(others, caught_all(entry, others)):
+                if there:
                     missed.setdefault((label, "ANOTHER NUMBER"), []).append("%s %s/%s" % (region, entry, text))
         countries.add(number.country_code)
 for key, rows in sorted(missed.items()):
     print("missed", key, len(rows), rows[:4])
 check("phones: %d pairs, %d calling codes" % (pairs, len(countries)), not missed)
-check("every calling code is known", {str(c) for c in countries} <= set(g._CALLING))
-check("no code begins another", not [1 for a in g._CALLING for b in g._CALLING if a != b and b.startswith(a)])
 group("phone", {
     "+49 (0)151 23456789": ["0151/23456789"], "0151 23456789": ["+49 151 23456789"], "4915123456789": ["0151 23456789"],
     "8 (912) 345-67-89": ["+7 912 345 67 89"], "+7 912 345-67-89": ["89123456789"], "06 20 123 4567": ["+36 20 123 4567"],
@@ -142,10 +142,9 @@ async def judged():
              for tag in ("", "+hf", "+a.b")]
     known = {a: (await judge.normalize(a)).normalized_address for a in (n + "@" + d for n in names for d in domains)}
     for a, one in known.items():
-        own = entries(a)
-        for b, two in known.items():
+        for (b, two), there in zip(known.items(), caught_all(a, ["by <%s>," % b for b in known])):
             same += one == two
-            if (one == two) > caught(own, "by <%s>," % b):
+            if (one == two) > there:
                 lost.append((a, b))
     check("mail: %d pairs that are one mailbox for email-normalize" % same, not lost, lost[:5])
 

@@ -1,9 +1,9 @@
 #!/bin/sh
 # The git hook against local repositories: nothing here reaches the network.
-G=${HF_GUARD_DIR:-$(cd "$(dirname "$0")/.." && pwd)}; R=$(cd "$(dirname "$0")/.." && pwd)
+G=${HF_GUARD_DIR:-$(cd "$(dirname "$0")/../target/release" && pwd)}; R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); command -v cygpath >/dev/null 2>&1 && T=$(cygpath -m "$T")
 trap 'cd /; rm -rf "$T"' EXIT
-N="$T/new"; mkdir "$N"; cp -r "$G/hf_guard.py" "$G/pre-push.sh" "$G/install.py" "$G/site" "$G/examples" "$N/"
+N="$T/new"; mkdir "$N"; E=hf-guard; command -v cygpath >/dev/null 2>&1 && E=hf-guard.exe; cp "$G/$E" "$N/"
 export HF_GUARD_HOME="$N"
 FAILED="$T/failed"; Z=0000000000000000000000000000000000000000; U=https://huggingface.co/a/b
 ok() { echo "ok   $1"; }
@@ -12,14 +12,14 @@ export GIT_CONFIG_NOSYSTEM=1 PYTHONDONTWRITEBYTECODE=1 GIT_ALLOW_PROTOCOL=file
 
 # ---- files and LFS
 cd "$T"; export GIT_CONFIG_GLOBAL="$T/gc3"; git lfs install --skip-repo >/dev/null; git init -q gw2; cd gw2
-hook(){ printf 'refs/heads/m %s refs/heads/m 0000000000000000000000000000000000000000\n' "$(git rev-parse HEAD)" | sh "$N/pre-push.sh" origin "$1" >o 2>&1; e=$?; [ $e = $2 ] && echo "ok   git $3" || fail "git $3 $e"; }
+hook(){ printf 'refs/heads/m %s refs/heads/m 0000000000000000000000000000000000000000\n' "$(git rev-parse HEAD)" | "$N/$E" pre-push origin "$1" >o 2>&1; e=$?; [ $e = $2 ] && echo "ok   git $3" || fail "git $3 $e"; }
 git config user.email t@users.noreply.huggingface.co; U=https://huggingface.co/a/b; echo hi >a; git add a; git commit -qm "feat: a"; hook $U 0 clean
 echo '*.bin filter=lfs -text' >.gitattributes; printf 'x\0C:\\Users\\someone1\\runs\0' >m.bin; git add .gitattributes m.bin; git commit -qm b; hook $U 1 lfs; hook git@hf.co:a/b 1 ssh; hook https://github.com/a/b 0 github
 
 # ---- e-mails
 cd "$T"; export GIT_CONFIG_GLOBAL="$T/gc4"; git config --global user.name t; git config --global user.email alice@mail.test
 git init -q gm; cd gm; Z=0000000000000000000000000000000000000000
-hook(){ printf 'x %s refs/heads/m %s\n' "$(git rev-parse ${5:-HEAD})" "${4:-$Z}" | sh "$N/pre-push.sh" origin "$2" >o 2>&1; e=$?; [ $e = $1 ] && echo "ok   $3" || fail "$3 ($e)"; }
+hook(){ printf 'x %s refs/heads/m %s\n' "$(git rev-parse ${5:-HEAD})" "${4:-$Z}" | "$N/$E" pre-push origin "$2" >o 2>&1; e=$?; [ $e = $1 ] && echo "ok   $3" || fail "$3 ($e)"; }
 U=https://huggingface.co/a/b; NR=alice@users.noreply.huggingface.co
 git commit -q --allow-empty -m one; hook 1 $U "personal author"; OLD=$(git rev-parse HEAD); hook 0 https://github.com/a/b "github untouched"
 hook 0 $U "already on the remote" $OLD
@@ -43,7 +43,7 @@ echo t >"$N/deny.txt"; hook 1 $U "author name in deny.txt"; rm "$N/deny.txt"
 cd "$T"; export GIT_CONFIG_GLOBAL="$T/gc9"; mkdir aw; cd aw
 git init -q --bare hub.git; git init -q w; git config --global url."$T/aw/hub.git".insteadOf https://huggingface.co/a/b
 cd w; git config user.name x; git config user.email t@users.noreply.huggingface.co; Z=0000000000000000000000000000000000000000
-hook(){ printf 'refs/heads/m %s refs/heads/m %s\n' "$(git rev-parse HEAD)" "${5:-$Z}" | sh "$N/pre-push.sh" "$1" "$2" >o 2>&1; e=$?; [ $e = $3 ] && echo "ok   $4" || fail "$4 exit $e"; }
+hook(){ printf 'refs/heads/m %s refs/heads/m %s\n' "$(git rev-parse HEAD)" "${5:-$Z}" | "$N/$E" pre-push "$1" "$2" >o 2>&1; e=$?; [ $e = $3 ] && echo "ok   $4" || fail "$4 exit $e"; }
 U=https://huggingface.co/a/b
 echo 'C:\Users\someone1\runs' >a; git add a; git commit -qm a; hook origin $U 1 dirty
 git update-ref refs/remotes/origin/m HEAD; hook origin $U 1 "stale tracking ref"
@@ -55,14 +55,15 @@ PATH="$(cd ../bin && pwd):$PATH"; hook origin git@hf-alias:x/y 1 "ssh alias"; ho
 git push -q "$T/aw/hub.git" HEAD:refs/heads/main 2>&1; echo clean >b; git add b; git commit -qm b; hook origin $U 0 "old commit is on the hub"
 hook origin $U 0 "same, with sha" "$(git rev-parse HEAD~1)"
 # the real hook from the config; then with its folder gone
-cp -r "$N" ../g; PYTHONDONTWRITEBYTECODE=1 py -3 -I -c "import sys;sys.path.insert(0,sys.argv[1]);import install;install.set_git_hook(False)" "$T/aw/g"
+V=HF_GUARD_TEST_HOOK; HF_GUARD_TEST_VARIABLE=$V HF_GUARD_HOME="$T/aw/g" "$N/$E" install >o || fail install
+command -v reg >/dev/null 2>&1 && MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v $V /f >/dev/null
 git remote add origin $U; git push -q origin HEAD:refs/heads/main >o 2>&1 && echo "ok   real clean push" || fail "real clean push"
 echo 'D: /home/someone1/x' >c; git add c; git commit -qm c; git remote set-url origin $U; git push $U HEAD:refs/heads/main >o 2>&1 && fail "real dirty push went" || grep -q "hf-guard: this push" o && echo "ok   real dirty push refused" || fail "real dirty push"
-rm -rf ../g; git init -q --bare ../o.git; git push ../o.git HEAD:refs/heads/main >o 2>&1 && grep -q "folder is gone" o && echo "ok   folder gone, push works" || fail "folder gone"
+rm -rf ../g; git init -q --bare ../o.git; git push ../o.git HEAD:refs/heads/main >o 2>&1 && grep -q "program is gone" o && echo "ok   folder gone, push works" || fail "folder gone"
 
 # ---- this repository's own hooks
 cd "$T"; unset GIT_CONFIG_GLOBAL; export GIT_CONFIG_GLOBAL="$T/gc5"; git config --global user.name t; git config --global user.email t@mail.test
-git init -q own; cd own; cp -r "$R/.githooks" "$N/hf_guard.py" "$N/examples" .; git config core.hooksPath .githooks; mkdir tests
+git init -q own; cd own; cp -r "$R/.githooks" "$R/examples" .; export HF_GUARD_PROGRAM="$N/$E"; git config core.hooksPath .githooks; mkdir tests
 want() { w=$1; l=$2; shift 2; "$@" >o 2>&1; e=$?; [ $e -gt 0 ] && e=1; [ $e = $w ] && ok "own: $l" || fail "own: $l"; }
 ME=$(basename "$HOME")
 git add .; want 0 "clean commit" git commit -m "feat: start"

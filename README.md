@@ -23,21 +23,25 @@ hf-guard checks every upload before it leaves your machine, in every project, wi
 It looks inside text, `.safetensors`, `.pt`, `.onnx`, `.gguf`, `.npy`, pickles, zip and tar. Pickles are never executed.
 In pictures it also checks ComfyUI workflows and GPS coordinates.
 
-Large folders are read by several processes, and files that were clean and have not changed are not read again.
+It is one small program written in Rust. It reads one to three gigabytes a second, and files that were clean and have
+not changed are not read again.
 
 ## Install
 
-Needs Python 3.8+ and Git 2.54+. Tested on Windows only.
+Download the program for your system from [Releases](https://github.com/m-bo-one/hf-guard/releases) and run it once:
 
 ```
-git clone https://github.com/m-bo-one/hf-guard
-cd hf-guard
-python install.py
+hf-guard install
 ```
 
-Restart your terminals and editor. Keep the folder: the guard runs from it. If you move it, run `install.py` again.
+Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
+`hf-guard install`.
 
-To remove it: `python install.py --uninstall`.
+Restart your terminals and editor. The program copies itself to `~/.hf-guard`, so the download can be deleted. Needs
+Git 2.54+; uploads from Python need Python 3.8+. Tested on Windows only. On Linux and macOS `install` prints one line to
+add to your shell profile.
+
+To remove it: `hf-guard uninstall`.
 
 ## Use
 
@@ -50,12 +54,12 @@ hf-guard: this upload would publish private data of this machine. Nothing from t
 
 | To | Do |
 |---|---|
-| check a folder yourself | `python hf_guard.py scan <folder>` |
+| check a folder yourself | `~/.hf-guard/hf-guard scan <folder>` |
 | allow a false alarm | add the path it shows, or a folder above it, to `~/.hf-guard/allow.txt` |
 | block your own words, such as your name | add them to `~/.hf-guard/deny.txt` |
 | skip the check once | set `HF_GUARD_SKIP=1` |
 
-`install.py` creates both files, one entry per line. A name, an e-mail or a phone number is found in any usual spelling.
+`install` creates both files, one entry per line. A name, an e-mail or a phone number is found in any usual spelling.
 See what to write in them: [allow.txt](examples/allow.txt), [deny.txt](examples/deny.txt).
 
 ## Limits
@@ -67,6 +71,7 @@ Not checked: uploads through the website, WSL, Docker, non-Python uploaders, `py
 
 ```
 git config core.hooksPath .githooks
+cargo build --release
 python tests/run.py
 ```
 

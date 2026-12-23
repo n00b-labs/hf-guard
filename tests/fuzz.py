@@ -4,7 +4,7 @@ import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from samples import *
-import collections, gzip, random, tracemalloc
+import collections, gzip, random
 import joblib, numpy as np
 
 SEED = sys.argv[1]
@@ -70,10 +70,8 @@ R = random.Random(int(SEED))
 C = collections.Counter()
 ex = {}
 worst = (0, "")
-peak = (0, "")
 lost = collections.Counter()
 t0 = time.time()
-tracemalloc.start()
 raw = W.encode()
 while time.time() - t0 < SECONDS:
     n = R.choice(list(S))
@@ -100,7 +98,6 @@ while time.time() - t0 < SECONDS:
         del b[max(1, i) :]
     b = bytes(b)
     C[n] += 1
-    tracemalloc.reset_peak()
     t = time.perf_counter()
     try:
         res = g.scan(b, n)
@@ -109,7 +106,6 @@ while time.time() - t0 < SECONDS:
         continue
     dt = time.perf_counter() - t
     worst = max(worst, (dt, n))
-    peak = max(peak, (tracemalloc.get_traced_memory()[1] >> 20, n))
     if raw in b and not res:
         lost[n] += 1
 print(
@@ -120,8 +116,6 @@ print(
     "exceptions",
     len(ex),
     "slowest %.2fs %s" % worst,
-    "peak MB",
-    peak,
     "plain path still there but missed:",
     {k: "%d/%d" % (v, C[k]) for k, v in lost.items()},
 )

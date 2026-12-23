@@ -1,65 +1,74 @@
-"""install.py on a variable and a git config of its own."""
+"""hf-guard install on a variable, a git config and a home of its own."""
 
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from samples import *
-import subprocess
+import shutil
 
 if os.name != "nt":
     print("skipped: Windows only")
     sys.exit()
-import winreg, install as i
+import winreg
 
-i.VARIABLE = "HFGUARD_TEST_VAR"
-os.environ["GIT_CONFIG_GLOBAL"] = os.path.join(tempfile.mkdtemp(), "gitconfig")
-open(os.environ["GIT_CONFIG_GLOBAL"], "w").close()
+NAME = "HF_GUARD_TEST_VAR"
+T = tempfile.mkdtemp()
+HOME = os.path.join(T, "a home \u0438's", ".hf-guard")
+CONFIG = os.path.join(T, "gitconfig")
+open(CONFIG, "w").close()
+ENV = dict(os.environ, HF_GUARD_TEST_VARIABLE=NAME, GIT_CONFIG_GLOBAL=CONFIG, HF_GUARD_HOME=HOME)
 K = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_WRITE)
+S, EXE = os.path.join(HOME, "site"), os.path.join(HOME, "hf-guard.exe")
 
 
 def v():
     try:
-        return winreg.QueryValueEx(K, i.VARIABLE)[0]
+        return winreg.QueryValueEx(K, NAME)
     except FileNotFoundError:
-        return None
+        return None, None
 
 
-def g():
-    return subprocess.run(
-        ["git", "config", "--global", "--get-regexp", "hook"], capture_output=True, text=True
-    ).stdout.strip()
+def config():
+    return subprocess.run(["git", "config", "--global", "--get-regexp", "hook"], env=ENV, stdout=subprocess.PIPE).stdout.decode()
 
 
-def run(*a):
-    sys.argv = ["install.py", *a]
-    i.main()
+def run(what, program=PROGRAM):
+    r = subprocess.run([program, what], env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode:
+        check(what, False, r.stdout)
 
 
-S = i.SITE
+def push():
+    """The hook as git runs it: an address that is not the Hub's, then one that is."""
+    command = [x for x in config().splitlines() if x.startswith("hook.hf-guard.command ")][0].split(" ", 1)[1]
+    sh = shutil.which("sh") or os.path.join(os.path.dirname(os.path.dirname(shutil.which("git"))), "bin", "sh.exe")
+    lines = b"refs/heads/m broken\n"
+    urls = ("https://github.com/a/b", "https://huggingface.co/a/b")
+    return [subprocess.run([sh, "-c", command + ' "$@"', "sh", "origin", u], input=lines, env=ENV, stderr=subprocess.PIPE).returncode for u in urls]
+
+
 try:
-    run()
-    assert v() == S and GUARD.replace("\\", "/") + "/pre-push.sh" in g()
-    run()
-    assert v() == S
-    run("--uninstall")
-    assert v() is None and g() == ""
-    winreg.SetValueEx(K, i.VARIABLE, 0, winreg.REG_SZ, r"X:\old\hf-guard\site;X:\mine")
-    run()
-    assert v() == S + r";X:\mine", v()
-    run("--uninstall")
-    assert v() == r"X:\mine"
-    run("--uninstall")
-    assert v() == r"X:\mine"
-    winreg.DeleteValue(K, i.VARIABLE)
-    check("variable and git config", True)
-    lists = [os.path.join(os.environ["HF_GUARD_HOME"], n) for n in ("allow.txt", "deny.txt")]
+    run("install")
+    check("variable, program, lists", v()[0] == S and sorted(os.listdir(HOME)) == ["allow.txt", "deny.txt", "hf-guard.exe", "site"], (v(), os.listdir(HOME)))
+    check("the hook runs, in a folder with spaces and a quote", push() == [0, 1], push())
+    run("install")
+    run("install", EXE)
+    check("again, also from its own place", v()[0] == S and os.path.exists(EXE))
+    lists = [os.path.join(HOME, n) for n in ("allow.txt", "deny.txt")]
     for x in lists:
         with open(x, "w") as f:
             f.write("mine")
-    run()
-    run("--uninstall")
+    run("install")
+    run("uninstall")
+    check("uninstalled", v()[0] is None and config() == "" and sorted(os.listdir(HOME)) == ["allow.txt", "deny.txt"], (v(), config(), os.listdir(HOME)))
     check("your lists survive", [open(x).read() for x in lists] == ["mine", "mine"])
-    finish()
+    winreg.SetValueEx(K, NAME, 0, winreg.REG_EXPAND_SZ, r"X:\old\hf-guard\site;X:\hf-guard-tools\site;%USERPROFILE%\mine")
+    run("install")
+    check("your entries stay, an old copy goes", v() == (S + r";X:\hf-guard-tools\site;%USERPROFILE%\mine", winreg.REG_EXPAND_SZ), v())
+    run("uninstall")
+    run("uninstall")
+    check("only yours is left", v() == (r"X:\hf-guard-tools\site;%USERPROFILE%\mine", winreg.REG_EXPAND_SZ), v())
 finally:
-    if v() is not None:
-        winreg.DeleteValue(K, i.VARIABLE)
+    if v()[0] is not None:
+        winreg.DeleteValue(K, NAME)
+finish()

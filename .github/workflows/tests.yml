@@ -5,16 +5,19 @@ permissions:
 jobs:
   tests:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - run: rustup update stable
       - run: git --version
       - run: python tests/run.py
   install:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo build --release --locked
       - run: python -m pip install -q huggingface_hub
       - run: python tests/real_install.py

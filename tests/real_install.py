@@ -35,8 +35,8 @@ def new_terminal(*command):
     return r.returncode, r.stdout.decode("utf-8", "replace")
 
 
-def install(*args):
-    subprocess.run([sys.executable, os.path.join(ROOT, "install.py")] + list(args), check=True)
+def install(what="install"):
+    subprocess.run([os.path.join(ROOT, "target", "release", "hf-guard.exe"), what], check=True)
 
 
 def main():
@@ -68,15 +68,15 @@ def main():
     code, out = new_terminal(*upload)
     check("before: the guard is absent", code and "hf-guard" not in out, out)
     install()
-    check("the variable is set", user_variable() == os.path.join(ROOT, "site"), user_variable())
     lists = os.path.join(os.path.expanduser("~"), ".hf-guard")
-    check("the lists are created", sorted(os.listdir(lists)) == ["allow.txt", "deny.txt"])
+    check("the variable is set", user_variable() == os.path.join(lists, "site"), user_variable())
+    check("the lists are created", {"allow.txt", "deny.txt"} <= set(os.listdir(lists)))
     code, out = new_terminal(*upload)
     check("upload refused", code and "hf-guard: this upload" in out, out)
     code, out = new_terminal(*push)
     check("git push refused", code and "hf-guard: this push" in out, out)
-    install("--uninstall")
-    check("the lists stay", len(os.listdir(lists)) == 2)
+    install("uninstall")
+    check("only the lists stay", sorted(os.listdir(lists)) == ["allow.txt", "deny.txt"], os.listdir(lists))
     check("the variable is gone", user_variable() is None, user_variable())
     code, out = new_terminal(*upload)
     check("after: upload is not checked", code and "hf-guard" not in out, out)

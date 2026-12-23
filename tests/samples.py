@@ -1,12 +1,40 @@
 """Files with invented private data in them, and what the tests share."""
 
-import io, json, os, pathlib, pickle, struct, sys, tarfile, tempfile, time, zipfile, zlib
+import io, json, os, pathlib, pickle, struct, subprocess, sys, tarfile, tempfile, time, zipfile, zlib
 
 GUARD = os.environ.get("HF_GUARD_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("HF_GUARD_HOME", tempfile.mkdtemp())  # your own lists change nothing here
 sys.dont_write_bytecode = True
-sys.path.insert(0, GUARD)
-import hf_guard as g
+PROGRAM = os.path.join(GUARD, "hf-guard.exe" if os.name == "nt" else "hf-guard")
+
+
+class Guard:
+    """One running `hf-guard check` for all questions of a test. Lists given here replace those of the user."""
+
+    CHUNK = 4 << 20  # the size of the pieces a long file is read in
+
+    def __init__(self):
+        self.p = None
+
+    def ask(self, **q):
+        if self.p is None or self.p.poll() is not None:
+            self.p = subprocess.Popen([PROGRAM, "check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        data = q.pop("data", [])
+        q["data"] = [(name, len(d)) for name, d in data]
+        self.p.stdin.write(json.dumps(q).encode() + b"\n" + b"".join(d for _, d in data))
+        self.p.stdin.flush()
+        answer = json.loads(self.p.stdout.readline() or b'{"error": "it stopped"}')
+        if "error" in answer:
+            raise OSError(answer["error"])
+        return answer["findings"]
+
+    def scan(self, source, name, **lists):
+        if isinstance(source, bytes):
+            return self.ask(data=[(name, source)], **lists)
+        return self.ask(files=[(source, name)], **lists)
+
+
+g = Guard()
 
 W = "C:\\Users\\someone1\\runs"
 failures = []
