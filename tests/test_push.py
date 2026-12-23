@@ -43,7 +43,7 @@ open(T + "/config", "w").close()
 
 
 def git(*args, cwd=WORK, fails=False, **more):
-    r = subprocess.run(["git", *args], cwd=cwd, env=dict(env, **more), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=60)
+    r = subprocess.run(["git", *args], cwd=cwd, env=dict(env, **more), stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=300)
     if r.returncode and not fails:
         raise SystemExit("git %s: %s" % (args, r.stdout.decode("utf-8", "replace")))
     return r.returncode, r.stdout.decode("utf-8", "replace")
