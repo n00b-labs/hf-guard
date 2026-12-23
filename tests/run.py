@@ -49,6 +49,7 @@ def main():
         ("fuzz.py", uv("fuzz.py", "1", "15", packages=arrays), env),
         ("fuzz_media.py", uv("fuzz_media.py", "1", "15"), env),
     ]
+    jobs.append(("test_doctor.py", uv("test_doctor.py", packages=("huggingface_hub==" + HUBS[-1],)), env))
     jobs += [
         ("%s, hub %s" % (n, v), uv(n, packages=("huggingface_hub==" + v,)), guarded)
         for v in HUBS

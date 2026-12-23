@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Result<T> = std::result::Result<T, String>;
-const FILES: [(&str, &str); 2] = [
+pub const FILES: [(&str, &str); 2] = [
     ("sitecustomize.py", include_str!("../site/sitecustomize.py")),
     ("hf_guard.py", include_str!("../site/hf_guard.py")),
 ];
-const EXE: &str = if cfg!(windows) { "hf-guard.exe" } else { "hf-guard" };
+pub const EXE: &str = if cfg!(windows) { "hf-guard.exe" } else { "hf-guard" };
 
-fn variable() -> String {
+pub fn variable() -> String {
     std::env::var("HF_GUARD_TEST_VARIABLE").unwrap_or_else(|_| "PYTHONPATH".into())
 }
 
@@ -31,6 +31,18 @@ fn new_value(old: &str, site: &str, uninstall: bool) -> String {
     let kept = old.split(sep).filter(|p| !p.is_empty() && !is_guard(p, site));
     let first = if uninstall { None } else { Some(site) };
     first.into_iter().chain(kept).collect::<Vec<_>>().join(&sep.to_string())
+}
+
+/// PYTHONPATH as programs started from now on will see it; None where only the shell knows.
+#[cfg(windows)]
+pub fn on_path_of_new_programs() -> Option<String> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment").ok()?;
+    Some(key.get_value(variable()).unwrap_or_default())
+}
+#[cfg(not(windows))]
+pub fn on_path_of_new_programs() -> Option<String> {
+    None
 }
 
 #[cfg(windows)]
@@ -160,5 +172,8 @@ pub fn install(uninstall: bool) -> Result<()> {
         println!("{} may ignore hooks in its config: `git push` may go unchecked. Update to 2.54.", out.trim());
     }
     println!("hf-guard is {}. Restart your terminals and editor.", if uninstall { "off" } else { "on" });
+    if !uninstall {
+        println!("Is it working? Ask it in a new terminal: {} doctor", exe.display());
+    }
     Ok(())
 }

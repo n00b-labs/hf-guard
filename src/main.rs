@@ -1,4 +1,5 @@
 //! Refuses to publish this machine's paths, secrets and git e-mail to the Hugging Face Hub.
+mod doctor;
 mod git;
 mod install;
 mod own;
@@ -18,6 +19,7 @@ const HELP: &str = "hf-guard refuses to publish this machine's paths, secrets an
 
   hf-guard install         turn it on for this user
   hf-guard uninstall       turn it off
+  hf-guard doctor          is it set up right, and does it really refuse?
   hf-guard scan PATH...    check files or folders yourself
 
 HF_GUARD_SKIP=1 lets one upload run through.";
@@ -138,6 +140,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             return Ok(ExitCode::FAILURE);
         }
         ["check"] => return check().map(|_| ExitCode::SUCCESS),
+        ["doctor"] => return doctor::doctor().map(|ok| if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }),
         ["install"] => return install::install(false).map(|_| ExitCode::SUCCESS),
         ["uninstall"] => return install::install(true).map(|_| ExitCode::SUCCESS),
         ["--version"] => {
