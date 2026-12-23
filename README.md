@@ -1,6 +1,14 @@
+<div align="center">
+
+<img src="assets/logo.svg" width="150" alt="">
+
 # hf-guard
 
-Stops you from publishing local paths, keys and your git e-mail to the Hugging Face Hub.
+**Stops you from publishing local paths, keys and your git e-mail to the Hugging Face Hub.**
+
+[![tests](https://github.com/m-bo-one/hf-guard/actions/workflows/tests.yml/badge.svg)](https://github.com/m-bo-one/hf-guard/actions/workflows/tests.yml)
+
+</div>
 
 ## Why
 

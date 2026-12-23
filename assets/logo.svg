@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="hf-guard">
+  <defs>
+    <linearGradient id="a" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD84D"/>
+      <stop offset="1" stop-color="#FF9A1F"/>
+    </linearGradient>
+  </defs>
+  <path d="M128 12 C158 34 192 44 226 46 V122 C226 182 186 224 128 246 C70 224 30 182 30 122 V46 C64 44 98 34 128 12Z" fill="url(#a)"/>
+  <path d="M128 12 C158 34 192 44 226 46 V122 C226 182 186 224 128 246Z" fill="#E8730C" opacity=".16"/>
+  <g fill="none" stroke="#1F2430" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M112 84 A25 25 0 1 0 112 118"/>
+    <path d="M160 71 L184 131"/>
+  </g>
+  <g fill="#1F2430">
+    <circle cx="136" cy="87" r="8.5"/>
+    <circle cx="136" cy="117" r="8.5"/>
+    <rect x="68" y="146" width="120" height="20" rx="5"/>
+    <rect x="86" y="178" width="84" height="20" rx="5"/>
+  </g>
+</svg>
