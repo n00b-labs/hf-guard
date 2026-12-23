@@ -56,7 +56,7 @@ git push -q "$T/aw/hub.git" HEAD:refs/heads/main 2>&1; echo clean >b; git add b;
 hook origin $U 0 "same, with sha" "$(git rev-parse HEAD~1)"
 # the real hook from the config; then with its folder gone
 V=HF_GUARD_TEST_HOOK; HF_GUARD_TEST_VARIABLE=$V HF_GUARD_HOME="$T/aw/g" "$N/$E" install >o || fail install
-command -v reg >/dev/null 2>&1 && MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v $V /f >/dev/null
+command -v reg >/dev/null 2>&1 && for v in $V ${V}_PATH; do MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v $v /f >/dev/null; done
 git remote add origin $U; git push -q origin HEAD:refs/heads/main >o 2>&1 && echo "ok   real clean push" || fail "real clean push"
 echo 'D: /home/someone1/x' >c; git add c; git commit -qm c; git remote set-url origin $U; git push $U HEAD:refs/heads/main >o 2>&1 && fail "real dirty push went" || grep -q "hf-guard: this push" o && echo "ok   real dirty push refused" || fail "real dirty push"
 rm -rf ../g; git init -q --bare ../o.git; git push ../o.git HEAD:refs/heads/main >o 2>&1 && grep -q "program is gone" o && echo "ok   folder gone, push works" || fail "folder gone"
