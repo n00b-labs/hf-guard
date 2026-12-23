@@ -40,12 +40,25 @@ Download the program for your system from [Releases](https://github.com/m-bo-one
 Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
 `hf-guard install`.
 
-Restart your terminals and editor, then ask `~/.hf-guard/hf-guard doctor` whether it works. The program copies itself to
-`~/.hf-guard`, so the download can be deleted. On Linux and macOS `install` prints one line to add to your shell profile.
+Restart your terminals and editor. The program copies itself to `~/.hf-guard`, so the download can be deleted. On Linux
+and macOS `install` prints one line to add to your shell profile.
+
+Something does not work? `~/.hf-guard/hf-guard doctor` tries it for real and says what is wrong and what to do.
+`~/.hf-guard/hf-guard doctor --fix` also repairs what it can: the program, the git hook and, on Windows, `PYTHONPATH`.
+These commands are for PowerShell, Git Bash, Linux and macOS; in cmd write `"%USERPROFILE%\.hf-guard\hf-guard"` instead
+of `~/.hf-guard/hf-guard`.
 
 Needs Git 2.54+; uploads from Python need Python 3.8+. Tested on Windows and Linux; on macOS it is only built.
 
-To remove it: `~/.hf-guard/hf-guard uninstall`.
+## Uninstall
+
+```
+~/.hf-guard/hf-guard uninstall
+```
+
+This removes the git hook, the files for Python and the entry in `PYTHONPATH`; on Linux and macOS delete the line from
+your shell profile yourself. Your `allow.txt` and `deny.txt` stay in `~/.hf-guard`, on Windows also the program, because
+it is running. Restart your terminals and editor; then you can delete that folder.
 
 ## Use
 
