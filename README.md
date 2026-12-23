@@ -32,10 +32,10 @@ Download the program for your system from [Releases](https://github.com/n00b-lab
 
 | System | In the folder of the download |
 |---|---|
-| Windows | `.\hf-guard-1.1.0-windows-x64.exe install` |
-| Linux | `chmod +x hf-guard-1.1.0-linux-x64 && ./hf-guard-1.1.0-linux-x64 install` |
-| macOS, Apple chip | `chmod +x hf-guard-1.1.0-macos-arm64 && xattr -c hf-guard-1.1.0-macos-arm64 && ./hf-guard-1.1.0-macos-arm64 install` |
-| macOS, Intel | the same with `hf-guard-1.1.0-macos-x64` |
+| Windows | `.\hf-guard-1.0.0-windows-x64.exe install` |
+| Linux | `chmod +x hf-guard-1.0.0-linux-x64 && ./hf-guard-1.0.0-linux-x64 install` |
+| macOS, Apple chip | `chmod +x hf-guard-1.0.0-macos-arm64 && xattr -c hf-guard-1.0.0-macos-arm64 && ./hf-guard-1.0.0-macos-arm64 install` |
+| macOS, Intel | the same with `hf-guard-1.0.0-macos-x64` |
 
 Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/n00b-labs/hf-guard`, then
 `hf-guard install`.
