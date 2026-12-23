@@ -32,10 +32,10 @@ Download the program for your system from [Releases](https://github.com/m-bo-one
 
 | System | In the folder of the download |
 |---|---|
-| Windows | `.\hf-guard-1.0.0-windows-x64.exe install` |
-| Linux | `chmod +x hf-guard-1.0.0-linux-x64 && ./hf-guard-1.0.0-linux-x64 install` |
-| macOS, Apple chip | `chmod +x hf-guard-1.0.0-macos-arm64 && xattr -c hf-guard-1.0.0-macos-arm64 && ./hf-guard-1.0.0-macos-arm64 install` |
-| macOS, Intel | the same with `hf-guard-1.0.0-macos-x64` |
+| Windows | `.\hf-guard-1.1.0-windows-x64.exe install` |
+| Linux | `chmod +x hf-guard-1.1.0-linux-x64 && ./hf-guard-1.1.0-linux-x64 install` |
+| macOS, Apple chip | `chmod +x hf-guard-1.1.0-macos-arm64 && xattr -c hf-guard-1.1.0-macos-arm64 && ./hf-guard-1.1.0-macos-arm64 install` |
+| macOS, Intel | the same with `hf-guard-1.1.0-macos-x64` |
 
 Or build it yourself with [Rust](https://rustup.rs): `cargo install --git https://github.com/m-bo-one/hf-guard`, then
 `hf-guard install`.
@@ -56,7 +56,8 @@ hf-guard uninstall
 
 This removes the program, the git hook, the files for Python and the entries in `PATH` and `PYTHONPATH`; on Linux and
 macOS delete the line from your shell profile yourself. Only an `allow.txt` or `deny.txt` in which you wrote something
-stays in `~/.hf-guard`; delete that folder if you do not need it. Restart your terminals and editor.
+stays in `~/.hf-guard`; delete that folder if you do not need it. Restart your terminals and editor. Built with Cargo?
+Then also `cargo uninstall hf-guard`.
 
 ## Use
 

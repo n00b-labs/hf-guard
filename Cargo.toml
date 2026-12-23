@@ -1,6 +1,6 @@
 [package]
 name = "hf-guard"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Refuses to publish this machine's paths, secrets and git e-mail to the Hugging Face Hub"
